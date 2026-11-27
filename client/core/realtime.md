@@ -46,17 +46,28 @@ The provider adapter validates enough of the outer payload to reject malformed m
 The feature boundary validates the capability payload and maps it immediately into a domain event:
 
 ```typescript
-export interface IReservationRealtimeApi {
-  subscribe(input: {
+// Decodes the capability payload and maps it to a domain event in one schema.
+const decodeReservationEvent = Schema.decodeUnknownOption(ReservationRealtimeEventFromWire);
+
+export const makeReservationRealtimeApi = (
+  client: RealtimeClient<unknown, { reservationId: string }>,
+) => ({
+  subscribe: (input: {
     reservationId: string;
     onEvent(event: ReservationRealtimeEvent): void;
     onStateChange?(state: RealtimeConnectionState): void;
-  }): RealtimeSubscription;
-}
+  }): RealtimeSubscription =>
+    client.subscribe({
+      filter: { reservationId: input.reservationId },
+      onEvent: (wire) => {
+        const event = decodeReservationEvent(wire);
+        if (Option.isSome(event)) input.onEvent(event.value); // drop what does not decode
+      },
+      onStateChange: (state) => input.onStateChange?.(state),
+    }),
+});
 
-export const createReservationRealtimeApi = (
-  deps: ReservationRealtimeApiDeps,
-): IReservationRealtimeApi => new ReservationRealtimeApi(deps);
+export type ReservationRealtimeApi = ReturnType<typeof makeReservationRealtimeApi>;
 ```
 
 Construction follows the normal composition-root rules. The browser instance is application-scoped unless the adapter captures subscriber-specific request context. Tests inject fake transports and do not connect to a live provider.
@@ -83,11 +94,11 @@ When the event contains enough state:
 
 ```typescript
 function onReservationEvent(event: ReservationRealtimeEvent) {
-  cache.patch(reservationKeys.detail(event.reservationId), (current) =>
+  cache.patch(reservationQueryKeys.detail(event.reservationId), (current) =>
     applyReservationEvent(current, event),
   );
 
-  void cache.invalidate(reservationKeys.detail(event.reservationId));
+  void cache.invalidate(reservationQueryKeys.detail(event.reservationId));
 }
 ```
 
@@ -99,8 +110,8 @@ When the event only signals that something changed, or patch semantics are risky
 
 ```typescript
 function onNotificationChanged() {
-  void cache.invalidate(notificationKeys.unreadCount());
-  void cache.invalidate(notificationKeys.list());
+  void cache.invalidate(notificationQueryKeys.unreadCount());
+  void cache.invalidate(notificationQueryKeys.list());
 }
 ```
 

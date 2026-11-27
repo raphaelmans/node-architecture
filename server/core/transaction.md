@@ -1,643 +1,111 @@
 # Transaction Management
 
-> Application-owned atomicity, optional shared transaction context, and a Drizzle reference implementation.
+> The application decides what must commit together. `sql.withTransaction` makes it so, and participation is automatic.
 
 ## Choose the Atomicity Boundary
 
-Application services/use cases define which changes must succeed or fail together. Use a shared transaction manager only when the selected driver can provide a real transaction across participating calls. A single atomic database write does not need a ceremonial transaction wrapper.
+The service or use case that owns an invariant defines which changes succeed or fail together, and wraps them once. A single atomic statement needs no transaction wrapper.
 
-For data APIs that cannot share a transaction across requests ([ADR 0007](../../docs/adr/0007-use-atomic-repository-operations-where-transactions-cannot-be-shared.md)), define a purpose-specific application-owned repository operation containing all required changes. A [Supabase implementation](../runtimes/nodejs/libraries/supabase/data-access.md) uses one database function; a [Drizzle implementation](../runtimes/nodejs/libraries/drizzle/README.md) may fulfill the same contract with an internal transaction. That adapter realizes the declared atomic boundary rather than deciding new workflow policy. Do not emulate callback transactions with several HTTP calls, ignore supplied transaction options, or promise one transaction across different systems.
+For a data API that cannot share a transaction across calls ([ADR 0007](../../docs/adr/0007-use-atomic-repository-operations-where-transactions-cannot-be-shared.md)), define one purpose-specific repository operation that contains all required changes. A [Supabase implementation](../runtimes/nodejs/libraries/supabase/data-access.md) fulfils it with one database function; the [Effect SQL implementation](../runtimes/nodejs/libraries/effect-sql/README.md) may fulfil the same port with an internal transaction. Do not emulate a transaction with several HTTP calls or promise one transaction across different systems.
 
-Both implementations preserve application records, preconditions, safe errors, rollback, and retry/idempotency outcomes. Protect authorization-critical membership, scope, and lifecycle preconditions through commit, not only in a preflight read. Persist required outbox/audit intent atomically; external side effects remain outside the database transaction.
+Protect authorization-critical membership, scope, and lifecycle preconditions through commit, not only in a preflight read. Persist required outbox or audit intent in the same transaction. External side effects stay outside it.
 
-The shared-context interfaces and Drizzle examples below apply when that implementation is selected, not as mandatory infrastructure for Supabase-only applications. Resolve exact ORM/driver syntax from matching official documentation; this guide does not own vendor APIs.
+## How It Works
 
-## Principles
-
-- Transactions are managed through an abstract interface
-- Implementation details (Drizzle, Prisma, etc.) are hidden from business logic
-- Services own transactions for single-service writes OR participate in external transactions
-- Use cases own transactions for multi-service orchestration
-- Repositories participating in a shared transaction receive its context; an adapter for an explicitly atomic operation may encapsulate a transaction to fulfill that contract
-
-## Key Components
-
-| Component                   | Location                             | Responsibility                         |
-| --------------------------- | ------------------------------------ | -------------------------------------- |
-| `TransactionContext`        | `shared/kernel/transaction.ts`   | Opaque active transaction client       |
-| `TransactionOptions`        | `shared/kernel/transaction.ts`   | Optional transaction-only method input |
-| `TransactionManager`        | `shared/kernel/transaction.ts`   | Abstract transaction runner            |
-| `DrizzleTransactionManager` | `shared/infra/db/transaction.ts` | Drizzle implementation                 |
-
-## Kernel Abstractions
-
-These types belong in the kernel because they're framework-agnostic contracts used across all layers.
+`SqlClient.withTransaction` runs an effect inside a transaction. The connection is carried in the fiber's context, so every query issued by that effect, in any service or repository it calls, uses the same transaction. Nothing is passed as a parameter.
 
 ```typescript
-// shared/kernel/transaction.ts
-
-/**
- * TransactionContext represents an active database transaction.
- * The private brand prevents arbitrary request/context objects from being
- * passed accidentally. Infrastructure adapters explicitly bridge their
- * concrete transaction type at the database boundary.
- */
-declare const transactionContextBrand: unique symbol;
-export type TransactionContext = {
-  readonly [transactionContextBrand]: "TransactionContext";
-};
-
-/**
- * TransactionManager provides a framework-agnostic interface for
- * running code within a database transaction.
- */
-export interface TransactionManager {
-  /**
-   * Executes the given function within a transaction.
-   *
-   * - If the function completes successfully, the transaction is committed
-   * - If the function throws, the transaction is rolled back
-   * - The transaction context (tx) is passed explicitly via TransactionOptions
-   */
-  run<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T>;
-}
+// RegisterUser, from Conventions
+const persist = Effect.fn("RegisterUser.persist")(
+  function*(input: NewUser) {
+    const user = yield* users.register(input)       // UserRepository.insert joins
+    yield* organizations.createPersonal(user.id)    // OrganizationRepository.insert joins
+    return user
+  },
+  sql.withTransaction,
+  Effect.catchTag("SqlError", Effect.die)
+)
 ```
 
-## Transaction Options
+Transforms passed to `Effect.fn` after the generator wrap the whole body.
 
-`TransactionOptions` carries only the active database transaction through application and repository calls.
+Only statements issued through the deployable's single `SqlClient` join the transaction. Anything else (another pool, a data API, a provider SDK, another query library) is an external effect; see [Side Effects](#side-effects).
+
+- Any failure or defect in the body rolls back. Success commits.
+- Interruption (a client disconnect, a timeout) rolls back.
+- A nested `withTransaction` becomes a savepoint: the inner block can roll back without aborting the outer one.
+- `withTransaction` adds `SqlError` to the error type for begin/commit failures. Those are defects for application code: `Effect.catchTag("SqlError", Effect.die)`.
+
+No transaction handle or option is passed through signatures ([Conventions](./conventions.md#what-effect-removes)).
+
+## Ownership
+
+The service or use case that owns the invariant wraps once.
+
+| Situation | Owner | Pattern |
+| --- | --- | --- |
+| Read | Nobody | Plain queries |
+| Single-service write, one statement | Nobody | The statement is atomic |
+| Single-service write, several statements | The service method | `sql.withTransaction` around the method body |
+| Write across services | The use case | `sql.withTransaction` around the transactional section |
+
+Because a nested transaction is a savepoint, a service method that owns its own transaction still composes correctly when a use case calls it inside a larger one. A service does not need to know whether it is the outermost transaction.
+
+Repositories never call `withTransaction` to coordinate with another repository. A repository may use one internally only to fulfil a single declared atomic operation.
+
+## Concurrency Inside a Transaction
+
+A transaction owns one connection. Keep the body sequential and short. CPU-heavy work such as password hashing runs before the transaction opens, because it would hold a pooled connection while it computes. A fiber forked inside the body that outlives the transaction fails its next statement with a `SqlError`; do not fork background work from inside a transaction. For work that must run outside it, register it with `sql.afterCommit`.
+
+## Side Effects
+
+```text
+BEGIN
+  write domain rows
+  write outbox / audit rows
+COMMIT
+then: sql.afterCommit callbacks (best effort)
+```
+
+- Never call an external service inside the transaction body. A rollback cannot undo it, and a slow provider holds a connection.
+- If the effect must happen, persist an outbox row in the transaction and deliver it afterwards ([Async Jobs + Outbox](./async-jobs-outbox.md)).
+- If loss is acceptable (waking a worker, invalidating a cache), register it with `sql.afterCommit`. Callbacks are discarded on rollback, run after a successful commit, and are lost if the process exits first. Keep them short.
 
 ```typescript
-// shared/kernel/transaction.ts
-
-/**
- * Optional transaction participation for a service or repository method.
- */
-export interface TransactionOptions {
-  /**
-   * Active transaction context, if within a transaction.
-   * Repositories use this to participate in the transaction.
-   */
-  tx?: TransactionContext;
-}
+yield* sql.afterCommit(dispatcher.wake)
 ```
 
-Do not add request, tracing, authentication, or logger fields here. Observability context is propagated independently as described in [Observability](./observability.md).
+## Retrying
 
-## Drizzle Implementation
-
-### Type Definitions
+Retry only transient conflicts, on the outermost transaction, and only when the whole body is safe to repeat:
 
 ```typescript
-// shared/infra/db/types.ts
-
-import type { ExtractTablesWithRelations } from "drizzle-orm";
-import type { PgTransaction } from "drizzle-orm/pg-core";
-import type { PostgresJsQueryResultHKT } from "drizzle-orm/postgres-js";
-import * as schema from "./schema";
-
-type AppSchema = typeof schema;
-
-/**
- * The main Drizzle database client type.
- * Import AppDatabase from drizzle.ts for the actual type.
- */
-export type { AppDatabase as DbClient } from "./drizzle";
-
-/**
- * Drizzle transaction type for postgres.js driver.
- * Used when passing transaction context to repositories.
- */
-export type DrizzleTransaction = PgTransaction<
-  PostgresJsQueryResultHKT,
-  AppSchema,
-  ExtractTablesWithRelations<AppSchema>
->;
+body.pipe(
+  sql.withTransaction,
+  Effect.retry({
+    while: (error) => error.reason._tag === "SerializationError" || error.reason._tag === "DeadlockError",
+    times: 3,
+    schedule: Schedule.exponential("10 millis").pipe(Schedule.jittered)
+  })
+)
 ```
 
-### Transaction Manager Implementation
+Each attempt runs a fresh transaction. Retrying a nested transaction retries only its savepoint and cannot recover an aborted outer transaction. Never retry a `ConnectionError`: a commit that lost its connection may have committed. Do not retry on domain errors.
 
-```typescript
-// shared/infra/db/transaction.ts
+## Isolation and Locks
 
-import type {
-  TransactionManager,
-  TransactionContext,
-} from "@/shared/kernel/transaction";
-import type { DbClient, DrizzleTransaction } from "./types";
+State the lock, constraint, or isolation level a write depends on in the code that depends on it. Setting them is driver detail: see [Effect SQL](../runtimes/nodejs/libraries/effect-sql/README.md). A check-then-write that is only correct under a lock must take that lock inside the same transaction. Prefer a database constraint plus a translated constraint error over a preflight read.
 
-/**
- * Drizzle-specific implementation of TransactionManager.
- */
-export class DrizzleTransactionManager implements TransactionManager {
-  constructor(private db: DbClient) {}
+## Testing
 
-  async run<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> {
-    return this.db.transaction(async (tx: DrizzleTransaction) => {
-      return fn(tx as unknown as TransactionContext);
-    });
-  }
-}
-```
+See [Server Layer Testing](./testing-service-layer.md).
 
-### Database Client Setup
+## Checklist
 
-Uses `postgres.js` driver for better serverless compatibility (recommended over `node-postgres`).
-
-```typescript
-// shared/infra/db/drizzle.ts
-
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
-import * as schema from "./schema";
-
-/**
- * Create database connection - singleton pattern for development.
- * Uses postgres.js driver for better serverless compatibility.
- */
-const createDatabase = () => {
-  const isProduction = process.env.NODE_ENV === "production";
-  const isVercel = process.env.VERCEL === "1";
-
-  const connectionString = process.env.DATABASE_URL;
-
-  if (!connectionString) {
-    throw new Error("DATABASE_URL is not defined");
-  }
-
-  const client = postgres(connectionString, {
-    connect_timeout: 30,
-    idle_timeout: 20 * 60, // 20 minutes
-    max_lifetime: 60 * 30, // 30 minutes
-    max: isVercel ? 5 : 10, // Lower for serverless
-    prepare: false,
-    onnotice: isProduction ? () => {} : undefined,
-  });
-
-  return drizzle({ client, casing: "snake_case", schema });
-};
-
-// Use existing connection if available (development)
-const db = global.__db ?? createDatabase();
-
-// Store globally in development to prevent multiple instances during hot reload
-if (process.env.NODE_ENV !== "production") {
-  global.__db = db;
-}
-
-declare global {
-  var __db: ReturnType<typeof createDatabase> | undefined;
-}
-
-export type AppDatabase = typeof db;
-
-export { db };
-```
-
-## Container Integration
-
-```typescript
-// shared/infra/container.ts
-
-import { db } from "./db/drizzle";
-import { DrizzleTransactionManager } from "./db/transaction";
-import type { TransactionManager } from "@/shared/kernel/transaction";
-
-export interface Container {
-  db: DbClient;
-  transactionManager: TransactionManager;
-}
-
-let container: Container | null = null;
-
-export function getContainer(): Container {
-  if (!container) {
-    container = {
-      db,
-      transactionManager: new DrizzleTransactionManager(db),
-    };
-  }
-  return container;
-}
-```
-
-## Usage Patterns
-
-### Repository: Receiving Transaction Context
-
-Repositories accept optional `TransactionOptions` and use the transaction if provided.
-
-```typescript
-// modules/user/repositories/user.repository.ts
-
-import { eq } from "drizzle-orm";
-import { users, User, UserInsert } from "@/shared/infra/db/schema";
-import type { TransactionOptions } from "@/shared/kernel/transaction";
-import type { DbClient, DrizzleTransaction } from "@/shared/infra/db/types";
-
-export class UserRepository {
-  constructor(private db: DbClient) {}
-
-  private getClient(options?: TransactionOptions): DbClient | DrizzleTransaction {
-    return (options?.tx as unknown as DrizzleTransaction) ?? this.db;
-  }
-
-  async findById(id: string, options?: TransactionOptions): Promise<User | null> {
-    const client = this.getClient(options);
-    const result = await client
-      .select()
-      .from(users)
-      .where(eq(users.id, id))
-      .limit(1);
-
-    return result[0] ?? null;
-  }
-
-  async create(data: UserInsert, options?: TransactionOptions): Promise<User> {
-    const client = this.getClient(options);
-    const result = await client.insert(users).values(data).returning();
-
-    return result[0];
-  }
-}
-```
-
-### Service: Optional Transaction Pattern
-
-Services accept optional `TransactionOptions`. If provided with a transaction, they participate in it. Otherwise, they own their own transaction.
-
-```typescript
-// modules/user/services/user.service.ts
-
-import type { TransactionManager } from "@/shared/kernel/transaction";
-import type { TransactionOptions } from "@/shared/kernel/transaction";
-import { ConflictError } from "@/shared/kernel/errors";
-import { User, UserInsert } from "@/shared/infra/db/schema";
-import type { IUserRepository } from "../repositories/user.repository.interface";
-
-export class UserService {
-  constructor(
-    private userRepository: IUserRepository,
-    private transactionManager: TransactionManager,
-  ) {}
-
-  /**
-   * Read operation - no transaction needed.
-   */
-  async findById(id: string, options?: TransactionOptions): Promise<User | null> {
-    return this.userRepository.findById(id, options);
-  }
-
-  /**
-   * Write operation with optional transaction participation.
-   * - If options.tx provided: participates in external transaction
-   * - If no options.tx: owns its own transaction
-   */
-  async create(data: UserInsert, options?: TransactionOptions): Promise<User> {
-    if (options?.tx) {
-      return this.createInternal(data, options);
-    }
-
-    return this.transactionManager.run(async (tx) => {
-      return this.createInternal(data, { tx });
-    });
-  }
-
-  private async createInternal(
-    data: UserInsert,
-    options: TransactionOptions,
-  ): Promise<User> {
-    const existing = await this.userRepository.findByEmail(data.email, options);
-    if (existing) {
-      throw new ConflictError("Email already in use", { email: data.email });
-    }
-    return this.userRepository.create(data, options);
-  }
-
-  /**
-   * Update with optional context.
-   */
-  async update(
-    id: string,
-    data: Partial<UserInsert>,
-    options?: TransactionOptions,
-  ): Promise<User> {
-    const exec = async (options: TransactionOptions): Promise<User> => {
-      if (data.email) {
-        const existing = await this.userRepository.findByEmail(data.email, options);
-        if (existing && existing.id !== id) {
-          throw new ConflictError("Email already in use", {
-            email: data.email,
-          });
-        }
-      }
-      return this.userRepository.update(id, data, options);
-    };
-
-    if (options?.tx) {
-      return exec(options);
-    }
-    return this.transactionManager.run((tx) => exec({ tx }));
-  }
-}
-```
-
-### Use Case: Owning Multi-Service Transactions
-
-Use cases create transactions when orchestrating multiple services.
-
-```typescript
-// modules/user/use-cases/register-user.use-case.ts
-
-import type { TransactionManager } from "@/shared/kernel/transaction";
-import type { IUserService } from "../services/user.service.interface";
-import type { IWorkspaceService } from "@/modules/workspace/services/workspace.service.interface";
-import type { INotificationOutbox } from "@/modules/notification/outbox/notification-outbox.interface";
-import type { RegisterUserCommand } from "../dtos/register-user.command";
-import type { User } from "../entities/user";
-
-export class RegisterUserUseCase {
-  constructor(
-    private userService: IUserService,
-    private workspaceService: IWorkspaceService,
-    private notificationOutbox: INotificationOutbox,
-    private transactionManager: TransactionManager,
-  ) {}
-
-  async execute(command: RegisterUserCommand): Promise<User> {
-    // Use case owns the transaction for multi-service orchestration
-    const user = await this.transactionManager.run(async (tx) => {
-      const passwordHash = await hashPassword(command.password);
-
-      // Create user within transaction
-      const user = await this.userService.create(
-        {
-          email: command.email,
-          name: command.name,
-          passwordHash,
-        },
-        { tx },
-      );
-
-      // Add to workspace within same transaction
-      if (command.workspaceId) {
-        await this.workspaceService.addMember(command.workspaceId, user.id, {
-          tx,
-        });
-      }
-
-      // Required delivery intent commits atomically with the business write.
-      await this.notificationOutbox.enqueueWelcomeEmail(user, { tx });
-
-      return user;
-    });
-
-    return user;
-  }
-}
-```
-
-## Transaction Patterns Summary
-
-### Read Operations
-
-**No transaction needed for an ordinary independent read** - use direct repository calls. Reads requiring a consistent multi-query snapshot or protecting a later write follow the operation's atomicity contract.
-
-```typescript
-// Service
-async findById(id: string, options?: TransactionOptions): Promise<User | null> {
-  return this.userRepository.findById(id, options);
-}
-
-// Framework-neutral controller
-async execute(input: GetUserInput): Promise<GetUserResponse> {
-  const user = await this.userService.findById(input.id);
-  if (!user) throw new UserNotFoundError(input.id);
-  return toUserResponse(user);
-}
-
-// Framework adapter
-getById: protectedProcedure
-  .input(z.object({ id: z.string() }))
-  .query(async ({ input }) => {
-    const result = await makeGetUserController().execute(input);
-    return wrapResponse(GetUserResponseSchema.parse(result));
-  }),
-```
-
-### Single-Service Writes
-
-**Service owns the transaction** (or participates if `options.tx` is provided).
-
-```typescript
-// Service
-async create(data: UserInsert, options?: TransactionOptions): Promise<User> {
-  if (options?.tx) {
-    return this.createInternal(data, options);
-  }
-  return this.transactionManager.run((tx) => this.createInternal(data, { tx }));
-}
-
-// Framework adapter -> controller -> service
-create: protectedProcedure
-  .input(CreateUserInputSchema)
-  .mutation(async ({ input }) => {
-    const result = await makeCreateUserController().execute(input);
-    return wrapResponse(CreateUserResponseSchema.parse(result));
-  }),
-```
-
-### Multi-Service Writes
-
-**Use case owns the transaction.**
-
-```typescript
-// Use Case
-async execute(command: TransferFundsCommand): Promise<void> {
-  await this.transactionManager.run(async (tx) => {
-    await this.accountService.debit(command.fromId, command.amount, { tx });
-    await this.accountService.credit(command.toId, command.amount, { tx });
-    await this.auditService.logTransfer(command, { tx });
-  });
-}
-
-// Framework adapter -> controller -> use case
-transfer: protectedProcedure
-  .input(TransferFundsSchema)
-  .mutation(async ({ input }) => {
-    const result = await makeTransferFundsController().execute(input);
-    return wrapResponse(TransferFundsResponseSchema.parse(result));
-  }),
-```
-
-The route schema is the shared wire contract. The framework-neutral controller maps it to the optional server-only `TransferFundsCommand` before calling the use case.
-
-### Transaction + Side Effects
-
-**External IO happens outside the database transaction. Required delivery intent is persisted inside it through an outbox.**
-
-```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-
-async execute(command: RegisterUserCommand): Promise<User> {
-  // Transaction: database operations
-  const user = await this.transactionManager.run(async (tx) => {
-    const user = await this.userService.create(command.userData, { tx });
-    await this.workspaceService.addMember(command.workspaceId, user.id, { tx });
-    await this.notificationOutbox.enqueueWelcomeEmail(user, { tx });
-    return user;
-  });
-
-  // Best-effort effect after commit; failure cannot change business success.
-  try {
-    await this.productAnalytics.track({
-      name: "user_created",
-      userId: user.id,
-      properties: { signupMethod: "email" },
-    });
-  } catch (error) {
-    this.logger.warn(
-      {
-        err: error,
-        "otel.event.name": "product_analytics.delivery_failed",
-        [APP_ATTRIBUTES.targetUserId]: user.id,
-        [APP_ATTRIBUTES.productEventName]: "user_created",
-      },
-      "Product analytics delivery failed",
-    );
-  }
-
-  return user;
-}
-```
-
-The worker sends the welcome email after commit from the outbox record. The direct analytics call is best-effort. If analytics delivery must be guaranteed too, enqueue its canonical payload in the same transaction. See [Async Jobs + Outbox](./async-jobs-outbox.md) and [Product Analytics](./product-analytics.md).
-
-## Error Handling in Transactions
-
-### Automatic Rollback
-
-Drizzle automatically rolls back on any thrown error.
-
-```typescript
-await this.transactionManager.run(async (tx) => {
-  await this.userRepository.create(user1, { tx });
-  await this.userRepository.create(user2, { tx }); // Throws ConflictError
-  // Transaction is rolled back, user1 is NOT created
-});
-```
-
-### Explicit Validation Before Commit
-
-Validate everything before making changes when possible.
-
-```typescript
-await this.transactionManager.run(async (tx) => {
-  // Validate first
-  const fromAccount = await this.accountRepository.findById(fromId, { tx });
-  const toAccount = await this.accountRepository.findById(toId, { tx });
-
-  if (!fromAccount) throw new AccountNotFoundError(fromId);
-  if (!toAccount) throw new AccountNotFoundError(toId);
-  if (fromAccount.balance < amount) {
-    throw new BusinessRuleError("Insufficient funds");
-  }
-
-  // Then mutate
-  await this.accountRepository.debit(fromId, amount, { tx });
-  await this.accountRepository.credit(toId, amount, { tx });
-});
-```
-
-## Testing Transactions
-
-### Mocking TransactionManager
-
-```typescript
-// tests/mocks/transaction.mock.ts
-
-import type {
-  TransactionManager,
-  TransactionContext,
-} from "@/shared/kernel/transaction";
-
-export class MockTransactionManager implements TransactionManager {
-  async run<T>(fn: (tx: TransactionContext) => Promise<T>): Promise<T> {
-    return fn({} as TransactionContext);
-  }
-}
-```
-
-### Integration Tests
-
-```typescript
-describe("UserService", () => {
-  let userService: UserService;
-
-  beforeEach(() => {
-    resetContainer();
-    const container = getContainer();
-    const userRepository = new UserRepository(container.db);
-    userService = new UserService(userRepository, container.transactionManager);
-  });
-
-  afterEach(async () => {
-    await getContainer().db.delete(users);
-  });
-
-  it("rolls back on conflict", async () => {
-    await userService.create({ email: "test@example.com", name: "Test" });
-
-    await expect(
-      userService.create({ email: "test@example.com", name: "Test 2" }),
-    ).rejects.toThrow(ConflictError);
-
-    const count = await getContainer().db.select().from(users);
-    expect(count).toHaveLength(1);
-  });
-});
-```
-
-## Folder Structure
-
-```
-src/lib/
-├─ shared/
-│  ├─ kernel/
-│  │  ├─ transaction.ts      # TransactionManager, TransactionContext, TransactionOptions
-│  │  └─ errors.ts           # Base error classes
-│  └─ infra/
-│     ├─ db/
-│     │  ├─ drizzle.ts       # Database client setup
-│     │  ├─ transaction.ts   # DrizzleTransactionManager implementation
-│     │  ├─ types.ts         # DbClient, DrizzleTransaction types
-│     │  └─ schema.ts        # Table definitions
-│     └─ container.ts        # Composition root
-│
-├─ modules/
-│  └─ user/
-│     ├─ repositories/
-│     │  └─ user.repository.ts   # Receives options?.tx
-│     ├─ services/
-│     │  └─ user.service.ts      # Accepts transaction options, owns or participates
-│     └─ use-cases/
-│        └─ register-user.use-case.ts  # Owns multi-service transactions
-```
-
-## Shared-Context Implementation Checklist
-
-- [ ] `TransactionManager` interface defined in `shared/kernel/transaction.ts`
-- [ ] `TransactionContext` type alias in kernel (framework-agnostic)
-- [ ] `DrizzleTransactionManager` implementation in `shared/infra/db/transaction.ts`
-- [ ] `TransactionOptions` contains only an optional `tx` field
-- [ ] Repositories accept `options?: TransactionOptions` parameter
-- [ ] Repositories use a typed `getClient(options)` boundary to bridge the
-  opaque context to the concrete database transaction
-- [ ] Services receive `TransactionManager` via constructor
-- [ ] Services accept optional `options?: TransactionOptions` for all write methods
-- [ ] Services own transactions when no options.tx provided
-- [ ] Services participate in external transactions when options.tx provided
-- [ ] Use cases own transactions for multi-service orchestration
-- [ ] External IO happens after commit; required delivery intent is enqueued transactionally
-- [ ] Container provides `transactionManager` as shared dependency
-- [ ] Request/trace/logger fields are propagated separately from transaction options
+- [ ] Multi-statement writes are wrapped once, by the service or use case that owns the invariant
+- [ ] No transaction handle or option is threaded through method signatures
+- [ ] No external call or CPU-heavy work inside a transaction body
+- [ ] Required side effects are outbox rows written in the same transaction
+- [ ] No forked background work inside a transaction; best-effort follow-ups use `sql.afterCommit`
+- [ ] Transient-conflict retries are explicit and scoped to idempotent bodies
+- [ ] Rollback is covered by a test against a real database

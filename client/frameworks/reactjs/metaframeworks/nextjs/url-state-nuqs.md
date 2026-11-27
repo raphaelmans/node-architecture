@@ -114,18 +114,22 @@ Use the same parser map at the page boundary, then apply domain validation:
 
 ```typescript
 // src/app/(protected)/items/page.tsx
+import { Option, Schema } from "effect";
+import { notFound } from "next/navigation";
 import { ItemListInputSchema } from "@/features/items/schemas";
 import { loadItemSearchParams } from "@/features/items/search-params";
 
+const decodeItemListInput = Schema.decodeUnknownOption(ItemListInputSchema);
+
 export default async function ItemsPage(props: PageProps<"/items">) {
   const queryState = await loadItemSearchParams(props.searchParams);
-  const input = ItemListInputSchema.parse(queryState);
+  const input = Option.getOrElse(decodeItemListInput(queryState), () => notFound());
 
   return <ItemList input={input} />;
 }
 ```
 
-nuqs owns query-string representation, defaults, and serialization. Zod or the selected feature/domain schema owns business and cross-field validity. A value accepted by a URL parser can still be invalid for the application.
+nuqs owns query-string representation, defaults, and serialization. The feature/domain Effect `Schema` owns business and cross-field validity. A value accepted by a URL parser can still be invalid for the application.
 
 Prefer a page-boundary loader and explicit typed input. Use nuqs request-local search-parameter caching only when deeply nested Server Components genuinely need access without prop passing.
 

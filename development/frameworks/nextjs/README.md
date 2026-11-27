@@ -1,6 +1,6 @@
 # Next.js with Portless
 
-Apply the [local development contract](../../core/local-development.md) and [shared Portless integration](../../tools/portless/README.md) to a detected Next.js application. This mapping owns framework startup and browser configuration. For a separate Express/Hono or other Node.js API process, also select the [Node.js server mapping](../../runtimes/nodejs/README.md) and verify same-checkout peer origins.
+Apply the [local development contract](../../core/local-development.md) and [shared Portless integration](../../tools/portless/README.md) to a detected Next.js application. This mapping owns framework startup and browser configuration. For a separate Node.js API process, also select the [Node.js server mapping](../../runtimes/nodejs/README.md) and verify same-checkout peer origins.
 
 ## Resolve the Implementation
 

@@ -1,5 +1,7 @@
 # Proposal: Mastra within our architecture standard
 
+> **Effect branch note (2026-11-28).** On the `effect` branch Mastra and the AI SDK are replaced by `effect/workflow` and `effect/ai`; see [AI boundaries](../../server/core/ai-boundaries.md), [Effect AI](../../server/runtimes/nodejs/libraries/effect-ai/README.md), and [Effect Workflow](../../server/runtimes/nodejs/libraries/effect-workflow/README.md). This proposal is retained unchanged as history of the main branch. Its links to the Mastra and AI SDK conventions and to Zod contract guides do not resolve on this branch.
+
 Status: accepted after review and applied. Date: 2026-11-14.
 
 ## Recommendation
@@ -16,7 +18,7 @@ Use the official [Mastra coding skill](https://github.com/mastra-ai/skills/tree/
 
 ### 1. Distinct framework folders; application-owned contracts
 
-The [Mastra guide](../../server/runtimes/nodejs/libraries/mastra/README.md#ownership-and-layout) now separates `mastra/agents`, `mastra/tools`, and `mastra/workflows`, with composition wiring outside business modules. The physical tree is our logical layout, adapted to the consuming topology; implementation-time docs determine actual discovery/entrypoint rules.
+The Mastra guide (removed on this branch) now separates `mastra/agents`, `mastra/tools`, and `mastra/workflows`, with composition wiring outside business modules. The physical tree is our logical layout, adapted to the consuming topology; implementation-time docs determine actual discovery/entrypoint rules.
 
 Canonical Zod contracts live in the owning application's module. Shared request/response schemas remain browser-safe; internal workflow and model-output schemas stay server-only. Tools, steps, HTTP adapters and agent-result handling import the same schema when they consume the same semantic contract. Generated database rows do not define public or model-output contracts.
 
@@ -99,10 +101,10 @@ No migration code is supplied or executed. The remaining implementation choicesâ
 
 - [Core AI boundaries](../../server/core/ai-boundaries.md): controller entrypoints, centralized contracts, native execution, business state, validation, model paths and reliability.
 - [Controller rule](../../server/core/controllers.md) and [ADR 0009](../adr/0009-route-ai-adapters-through-controllers.md): explicit AI exception to the non-AI internal-worker direct-call allowance.
-- [Mastra convention](../../server/runtimes/nodejs/libraries/mastra/README.md): folder roles and native-to-application integration.
-- [AI SDK convention](../../server/runtimes/nodejs/libraries/ai-sdk/README.md): native validation and framework model routing without bypassing application ports.
+- Mastra convention (removed on this branch): folder roles and native-to-application integration.
+- AI SDK convention (removed on this branch): native validation and framework model routing without bypassing application ports.
 - [Glossary](../../CONTEXT.md) and [ADR 0008](../adr/0008-keep-workflow-state-in-application-records.md): clarified terms and state authority.
-- [Portable AI leaf](../../server/skill/references/operations/ai-boundaries.md) and [Mastra leaf](../../server/skill/references/runtimes/mastra.md): synchronized agent instructions.
+- [Portable AI leaf](../../server/skill/references/operations/ai-boundaries.md) and Mastra leaf (removed on this branch): synchronized agent instructions.
 
 ## Verification
 

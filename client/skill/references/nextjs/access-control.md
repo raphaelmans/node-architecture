@@ -14,7 +14,7 @@ Load for protected SSR/RSC data, access hydration, organization/branch navigatio
 
 ## Verify and Sources
 
-When Better Auth is selected, coordinate its native handler/session/cookie integration with installed `$server` and `runtimes/better-auth` when available. Native auth routes preserve the provider protocol rather than business envelopes. Test cookie propagation for auth-mutating Server Actions; do not require an existing session for login or treat an in-process auth call as automatic browser cookie propagation.
+When Better Auth is selected, coordinate its native handler/session/cookie integration with installed `$server` and `runtimes/better-auth` when available. Native auth routes preserve the provider protocol and stay outside the contract definition. Test cookie propagation for auth-mutating Server Actions; do not require an existing session for login or treat an in-process auth call as automatic browser cookie propagation.
 
 Test direct handler/action invocation, unauthorized descendants, navigation with reused layouts, simultaneous users, and serialized RSC/hydration output—not just redirect behavior or hidden buttons. Verify new-scope loading and post-revocation access.
 

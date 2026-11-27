@@ -19,23 +19,25 @@ Examples target Next.js 16 request APIs, where route params and page search para
 
 Conventions:
 
-- Normalize/validate at the boundary (Zod recommended).
+- Normalize/validate at the boundary with an Effect `Schema` (see `client/core/validation-schema.md`).
 - Keep URL-state representation and serialization in the feature-owned nuqs parser map.
 - In current App Router releases, page/layout `params` and page `searchParams` are promises. Await them in Server Components or read them with React `use(...)` in a Client Component.
 
 ```typescript
+const decodeUserRouteInput = Schema.decodeUnknownOption(UserRouteInputSchema);
+
 export default async function UserPage(
   props: PageProps<"/users/[id]">,
 ) {
   const { id } = await props.params;
   const searchParams = await props.searchParams;
-  const input = UserRouteInputSchema.parse({ id, tab: searchParams.tab });
+  const input = Option.getOrElse(decodeUserRouteInput({ id, tab: searchParams.tab }), () => notFound());
 
   return <UserView input={input} />;
 }
 ```
 
-Prefer generated `PageProps<"/literal/route">` when available. Route parsing stays here; the resulting typed input is passed into the feature component.
+Prefer generated `PageProps<"/literal/route">` when available. Route input that does not decode is a not-found, not a crash. Route parsing stays here; the resulting typed input is passed into the feature component.
 
 ## Auth and Access Control
 

@@ -9,7 +9,7 @@
         "development/README.md",
         "development/core/local-development.md"
       ],
-      "fingerprint": "931fc6dc1bb8573bb1b56c99b13177cf19d0d1aa516da68b602abc014d045899"
+      "fingerprint": "484b670fd3e26418d8e5dd4dfde381d25c04d5abdaee4b079d68c92ccb807746"
     },
     "nextjs": {
       "reference": "development/skill/references/nextjs.md",
@@ -17,7 +17,7 @@
         "development/core/local-development.md",
         "development/frameworks/nextjs/README.md"
       ],
-      "fingerprint": "595aea4b65fdbc660670417ec995ee7942270acaf2bb93e006646b0e30fa4cbc"
+      "fingerprint": "4067fc6fa0fb03df0d773e4f3fa002d8955f04497a0e0ac7f33f54ccb87f66ac"
     },
     "portless": {
       "reference": "development/skill/references/portless.md",
@@ -33,7 +33,7 @@
         "development/core/local-development.md",
         "development/runtimes/nodejs/README.md"
       ],
-      "fingerprint": "959ce755ff60b95d4ef4e810fae02c2e0f128c013d39738659a8c4f75dcaff75"
+      "fingerprint": "5f3b9e16f18fff023ab1a1df4e24c0a0faa65d5c8e8667522e1b242b1fe83514"
     },
     "init": {
       "reference": "development/skill/references/init.md",

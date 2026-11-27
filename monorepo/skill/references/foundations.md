@@ -37,10 +37,10 @@ At runtime application policy may call outward through an injected port. Source 
 A client app is a separate deployable with its own flow:
 
 ```text
-view -> query/state adapter -> feature API -> client transport -> network
+view -> query/state adapter -> feature API -> generated API client -> network
 ```
 
-It may import wire contracts and explicitly cross-runtime pure domain packages, but never server capabilities or adapters.
+It may import the contract definition and explicitly cross-runtime pure domain packages, but never server capabilities or adapters. The client derives its API client from the contract definition, so the contract package must stay browser-safe.
 
 ## Composition
 
@@ -51,7 +51,7 @@ Deployable applications are endpoints of the package graph. Their composition ro
 - The selected topology follows repository evidence.
 - Apps are never imported as libraries.
 - Package boundaries do not replace inward source layering.
-- Client and server share only intentional isomorphic contracts/domain rules.
+- Client and server share only intentional isomorphic contracts/domain rules, and the contract package imports no server-only code.
 - Concrete adapters are selected only by application composition.
 - No unused role or one-operation package was created.
 - Existing cohesive app-local ownership was not partially migrated.

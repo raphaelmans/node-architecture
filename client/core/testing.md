@@ -15,8 +15,8 @@ src/
   __tests__/
     features/
       <feature>/
-        api.test.ts          # <Feature>Api class, mocks injected IClientApi/toAppError/logger
-        hooks.test.ts        # query adapter, mocks I<Feature>Api
+        api.test.ts          # feature API over a stubbed fetch beneath the real ApiClient
+        hooks.test.ts        # query adapter, replaces the feature API
         helpers.test.ts      # pure function tests (no mocks)
         sync.test.ts         # cache sync composition (if sync.ts exists)
         machines/            # XState guard/action tests (if machines/ exists)
@@ -24,7 +24,7 @@ src/
           <machine>.actions.test.ts
     common/
       errors/
-        error-adapter.test.ts
+        app-error.test.ts
       query-keys/
         query-keys.test.ts
       logging/
@@ -41,7 +41,7 @@ src/
         <module>/
           shared/
             contracts/
-              <capability>.contract.test.ts # shared wire schema acceptance/rejection
+              <module>.contract.test.ts # shared wire schema acceptance/rejection
             domain.test.ts   # pure shared domain rules
             transform.test.ts
 ```
@@ -54,19 +54,15 @@ src/
 Every test follows **Arrange → Act → Assert**, one behavioral assertion per test.
 
 ```typescript
-it("throws the normalized AppError when clientApi rejects", async () => {
+it("rejects with a network AppError when the request cannot be sent", async () => {
   // Arrange
-  const appError: AppError = {
-    kind: "network",
-    message: "Unable to reach the service",
-  };
-  const clientApi = stubClientApi({ rejects: networkError });
-  const toAppError = () => appError;
-  const logger = createLoggerSpy();
-  const api = createFeatureApi({ clientApi, toAppError, logger });
+  const { runApi } = makeTestApi(() => {
+    throw new TypeError("fetch failed");
+  });
+  const api = makeUserApi(runApi);
 
   // Act + Assert: rejection is the observable behavior.
-  await expect(api.fetchItem("id-1")).rejects.toEqual(appError);
+  await expect(api.getById("u1")).rejects.toMatchObject({ kind: "network" });
 });
 ```
 
@@ -130,75 +126,122 @@ Rules:
 
 ## Shared Contract Tests (`shared/contracts/`)
 
-Test canonical Zod wire contracts once in the mirrored shared-contract test path.
+Test canonical `Schema` wire contracts once in the mirrored shared-contract test path, by decoding and encoding representative values.
 
 Rules:
 
 - Assert representative valid request and response payloads.
 - Assert sensitive/internal fields are not part of serialized responses.
-- Cover wire-specific boundaries such as UUIDs, pagination, enums, nullable values, and ISO datetimes.
+- Cover wire-specific boundaries such as branded ids, pagination, literals, nullable values, and datetime encoding.
+- Assert each public error decodes from its `{ _tag, message, ... }` wire form.
 - Do not duplicate the same schema acceptance tests in client and server suites; both runtimes import the same schema.
-- Transport tests should still verify that the route and `featureApi` actually invoke the shared contract boundary.
+- Client `api.ts` tests and server handler tests still exercise the contract end to end, because both run the real schemas.
 
-## Dependency-Injected Tests (api.ts classes)
+## Feature API Tests (`api.ts`)
 
-Test `<Feature>Api` by mocking **only its injected dependencies**, not internals.
+Build the feature API over the real `ApiClient` layer and replace only `fetch`. The real contract then encodes the request and decodes the response, so a wire change fails this test instead of a hand-maintained fake.
 
 ```typescript
-describe("FeatureApi.fetchItem", () => {
-  it("returns parsed data on success", async () => {
-    // Arrange
-    const raw = { id: "1", name: "Item" };
-    const expected: FeatureItem = { id: "1", name: "Item" };
-    const clientApi = stubClientApi({ resolves: raw });
-    const logger = createLoggerSpy();
-    const api = createFeatureApi({ clientApi, toAppError, logger });
+// src/__tests__/support/test-api.ts
+import { Layer, ManagedRuntime } from "effect";
+import { FetchHttpClient } from "effect/http";
 
-    // Act
-    const result = await api.fetchItem("1");
-
-    // Assert
-    expect(result).toEqual(expected);
+export const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
   });
 
-  it("throws the normalized AppError when transport fails", async () => {
-    // Arrange
-    const error = new Error("network");
-    const clientApi = stubClientApi({ rejects: error });
-    const appError: AppError = {
-      kind: "network",
-      message: "Unable to reach the service",
-      cause: error,
-    };
-    const toAppError = (_error: unknown) => appError;
-    const logger = createLoggerSpy();
-    const api = createFeatureApi({ clientApi, toAppError, logger });
+// The one test wiring for the API runtime. Other docs link here.
+export const makeTestApi = (
+  respond: (request: Request) => Response | Promise<Response>,
+  report: (error: AppError) => void = () => {},
+) => {
+  const reported: AppError[] = [];
+  const fetchStub: typeof fetch = async (input, init) => respond(new Request(input, init));
+  const runtime = ManagedRuntime.make(
+    ApiClient.layerNoDeps({ baseUrl: "http://api.test", getToken: () => undefined }).pipe(
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchStub)),
+    ),
+  );
+  const runApi = makeRunApi(runtime, (error) => {
+    reported.push(error);
+    report(error);
+  });
+  return { runApi, reported };
+};
+```
 
-    // Act + Assert
-    await expect(api.fetchItem("1")).rejects.toEqual(appError);
+A feature test builds its API over that runner:
+
+```typescript
+// src/__tests__/features/user/api.test.ts
+const makeApi = (respond: (request: Request) => Response | Promise<Response>) => {
+  const { runApi, reported } = makeTestApi(respond);
+  return { api: makeUserApi(runApi), reported };
+};
+
+describe("userApi.getById", () => {
+  it("decodes the wire payload and maps it to the feature model", async () => {
+    const { api } = makeApi(() => json(200, wireUser));
+
+    await expect(api.getById("u1")).resolves.toEqual(expectedUserView);
+  });
+
+  it("rejects with the declared error and does not report it", async () => {
+    const { api, reported } = makeApi(() =>
+      json(404, { _tag: "UserNotFound", message: "User not found.", userId: "u1" }),
+    );
+
+    await expect(api.getById("u1")).rejects.toMatchObject({
+      kind: "declared",
+      _tag: "UserNotFound",
+      message: "User not found.",
+    });
+    expect(reported).toHaveLength(0);
+  });
+
+  it("treats an undecodable success body as a contract violation", async () => {
+    const { api, reported } = makeApi(() => json(200, { id: 1 }));
+
+    await expect(api.getById("u1")).rejects.toMatchObject({ kind: "contract" });
+    expect(reported).toHaveLength(1);
+  });
+
+  it("hides a server defect", async () => {
+    const { api } = makeApi(() => new Response(null, { status: 500 }));
+
+    await expect(api.getById("u1")).rejects.toMatchObject({ kind: "unexpected", status: 500 });
   });
 });
 ```
 
 Rules:
-- Mock at the injected interface boundary — not at the HTTP client or fetch level.
-- Do not repeat the schema's full acceptance/rejection matrix here; schema-specific tests own that behavior.
-- Do verify boundary integration: the API parses representative responses and maps a rejected response parse to the expected normalized contract error.
-- Assert returned values, not internal implementation details.
-- Inject a no-op/spy logger when required; assert records only for boundary-owned diagnostics, not provider formatting.
+- Stub `fetch` (through `FetchHttpClient.Fetch`), not the generated client and not the feature API's internals.
+- Respond with wire JSON, exactly as the server would send it.
+- Do not repeat the schema's full acceptance/rejection matrix here; contract tests own that.
+- Cover, for at least one operation per feature API: success mapping, one declared error, a contract violation, and a server defect.
+- Assert the request (`method`, URL, body) in the stub when argument mapping is the behavior under test.
+- Assert the report callback only for the single-owner rule: non-declared failures report once, declared errors never.
+- `HttpApiTest` is a server-side tool for testing handlers; client tests do not use it.
 
 ## Hook / Query Adapter Tests (hooks.ts)
 
-Mock `I<Feature>Api`, not transport providers or network clients.
+Replace the feature API (the `<Feature>Api` type), not transport providers, `fetch`, or the Effect runtime. Hooks reach the API through `api.runtime.ts`, so the test mocks that module. Hook tests import no `effect` module.
 
 ```typescript
+import { getFeatureApi } from "@/features/feature/api.runtime";
+
+vi.mock("@/features/feature/api.runtime", () => ({ getFeatureApi: vi.fn() }));
+
 describe("useQueryFeatureItem", () => {
   it("exposes data from api.fetchItem", async () => {
     // Arrange
-    const api = fakeFeatureApi({ fetchItem: async () => mockItem });
+    vi.mocked(getFeatureApi).mockReturnValue(fakeFeatureApi({ fetchItem: async () => mockItem }));
 
     // Act
-    const { result } = renderHook(() => useQueryFeatureItem("id-1", { api }));
+    const { result } = renderHook(() => useQueryFeatureItem("id-1"));
     await waitForQuery(result);
 
     // Assert
@@ -208,7 +251,7 @@ describe("useQueryFeatureItem", () => {
 ```
 
 Rules:
-- Use a fake `I<Feature>Api` implementation, not a mock of the class.
+- Use a fake object satisfying the `<Feature>Api` type; reject with an `AppError` instance to exercise error paths.
 - Verify cache invalidation and query key usage if they are behavioral decisions.
 - Do not assert network calls — that belongs in `api.test.ts`.
 - Use a `ProductAnalytics` spy when the mutation/workflow owns a typed event; assert completion events occur once after success and never after failure.
@@ -234,9 +277,13 @@ const analytics = createProductAnalytics({
   consent: allowAllConsent,
   logger,
 });
-const clientApi = createClientApi({ transport: fakeTransport, logger });
-const api = createFeatureApi({ clientApi, toAppError, logger });
+const { runApi } = makeTestApi(respond, (error) =>
+  logger.error(toApiFailureRecord(error), "API request failed"),
+);
+const api = makeFeatureApi(runApi);
 ```
+
+`makeTestApi` is the wiring from [Feature API Tests](#feature-api-tests-apits); `toApiFailureRecord` is defined in [Operational Logging](./logging.md#api-failure-record).
 
 Verify:
 
@@ -254,7 +301,7 @@ Use these definitions consistently:
 | **Stub** | Returns fixed responses | Simple success/failure paths |
 | **Spy** | Records calls for assertion | Verifying a dependency was called with correct args |
 | **Mock** | Strict call expectations | When call order or call count is the behavior |
-| **Fake** | Working in-memory implementation | Interface-level doubles (e.g., `I<Feature>Api`) |
+| **Fake** | Working in-memory implementation | Port-level doubles (e.g., the `<Feature>Api` type) |
 
 **Default preference:**
 
@@ -264,7 +311,7 @@ Use these definitions consistently:
 
 Never mock:
 - Pure functions in `domain.ts` / `helpers.ts`
-- Zod schemas
+- schemas
 - Standard library utilities
 
 ## Test File Naming

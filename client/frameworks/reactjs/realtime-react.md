@@ -18,11 +18,11 @@ export function useModReservationRealtimeSync(reservationId: string) {
       reservationId,
       onEvent(event) {
         queryClient.setQueryData(
-          reservationKeys.detail(reservationId),
+          reservationQueryKeys.detail(reservationId),
           (current) => applyReservationEvent(current, event),
         );
         void queryClient.invalidateQueries({
-          queryKey: reservationKeys.detail(reservationId),
+          queryKey: reservationQueryKeys.detail(reservationId),
         });
       },
       onStateChange(state) {
@@ -30,7 +30,7 @@ export function useModReservationRealtimeSync(reservationId: string) {
           if (hasConnected.current && hasGap.current) {
             hasGap.current = false;
             void queryClient.invalidateQueries({
-              queryKey: reservationKeys.detail(reservationId),
+              queryKey: reservationQueryKeys.detail(reservationId),
             });
           }
           hasConnected.current = true;
@@ -59,4 +59,4 @@ export function useModReservationRealtimeSync(reservationId: string) {
 - Coalesce invalidation for bursty streams even when every event is patched locally.
 - Avoid React state for connection bookkeeping that does not affect rendering; refs prevent lifecycle bookkeeping from causing rerenders.
 - If connection state is user-visible, expose a small derived UI state rather than the provider status enum.
-- Test the hook with a fake `I<Feature>RealtimeApi` and a fresh QueryClient.
+- Test the hook with a fake of the feature's realtime API type and a fresh QueryClient.

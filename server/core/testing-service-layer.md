@@ -1,372 +1,204 @@
-# Server Layer Testability Standard
+# Server Layer Testing
 
-> Canonical testing standard for framework-adapter/controller/usecase/service/repository layers.
+> Test each layer by providing its real layer with test layers for the boundary below it. Test the transport in memory through the generated client. Test persistence against a real database.
 
-The layout below is relative to the selected server app/package. In a monorepo, contracts, capabilities, domain packages, and adapters own tests for their public boundaries; deployable apps test composition and transports rather than duplicating package test matrices.
+The layout is relative to the selected server app or package. In a monorepo, contract, capability, and adapter packages test their own public boundaries; deployable apps test composition and transport.
 
-## Folder Structure: `__tests__` Mirror Layout
+## Folder Structure
 
-All test files live in `src/__tests__/` and mirror the source tree exactly.
-Never colocate test files next to source files.
-
-```text
-src/
-  __tests__/
-    app/
-      api/
-        <resource>/
-          route.test.ts                  # Next.js adapter behavior
-    lib/
-      modules/
-        <module>/
-          <module>.router.test.ts       # tRPC adapter behavior
-          controllers/
-            <capability>.controller.test.ts # mapping + delegation
-          services/
-            <module>.service.test.ts    # domain rules, SRP behavior
-          repositories/
-            <module>.repository.test.ts # persistence contract, query semantics
-          use-cases/
-            <capability>.use-case.test.ts # orchestration (when present)
-          shared/
-            contracts/
-              <capability>.contract.test.ts # canonical wire schema tests
-            domain.test.ts              # shared pure domain rules
-      shared/
-        infra/
-          http/
-            error-handler.test.ts
-```
-
-Navigation rule: `src/lib/modules/<module>/services/<module>.service.ts` → `src/__tests__/lib/modules/<module>/services/<module>.service.test.ts`.
-
-## Architecture Flow (Canonical)
-
-The server flow is:
+Tests live in `src/__tests__/` and mirror the source tree. Do not colocate tests with source.
 
 ```text
-framework adapter -> controller
-                         ├─> service -> repository/provider
-                         └─> usecase -> service(s) -> repository/provider(s)
+src/__tests__/lib/
+  api.test.ts                                  # OpenAPI snapshot when the artifact is committed
+  modules/<module>/
+    http/<module>.handlers.test.ts             # full HTTP pipeline, in memory
+    controllers/<module>.controller.test.ts
+    use-cases/<action>.use-case.test.ts
+    services/<module>.service.test.ts
+    repositories/<module>.repository.test.ts   # real database
+    shared/contracts/<module>.contract.test.ts
+    shared/domain.test.ts
+  shared/infra/config.test.ts
 ```
 
-Where:
+## What Effect Changes
 
-- `framework adapter` handles transport/framework concerns
-- `controller` is framework-neutral and maps the public capability boundary
-- `usecase` is optional and only used for complex orchestration/side effects
-- `service` owns SRP domain logic
-- `repository` owns persistence logic
+- A service's type is its port. A test provides another layer for the same key.
+- A test's dependency graph is a `Layer` expression, and a missing dependency is a compile error.
+- `it.effect` runs each test with a `TestClock` and `TestConsole`. Time does not pass unless the test advances it.
 
 ## MUST Rules
 
-These are mandatory for new and modified modules.
-
-- Dependencies across controller/usecase/service/repository boundaries MUST be interface-based.
-- Constructors in controller, service, and usecase classes MUST accept interface types, not concrete classes.
-- Each module MUST have layer-appropriate tests for all implemented layers.
-- Test doubles MUST be used at boundaries to keep layer tests isolated and deterministic.
-- External/provider boundaries MUST include contract/regression tests with fixtures where applicable.
-
-## TDD Behavioral Testing with Stubbed Boundaries
-
-Service-layer development MUST follow red-green-refactor with vertical slices:
-
-- RED: write one failing behavior test at the owning layer boundary.
-- GREEN: implement the minimum change needed to pass that test.
-- REFACTOR: improve structure only after GREEN while preserving existing behavior assertions.
-
-Execution rules:
-
-- New or changed behavior MUST start with a failing test in the owning layer (`controller`, `usecase`, `service`, or `repository`).
-- Tests MUST assert behavior through public layer interfaces/service functions, not private methods.
-- Tests in this phase MUST remain deterministic and offline by stubbing external boundaries (for example Supabase) via test doubles.
-- Tests MUST NOT depend on live external infrastructure (live DB/server/provider) in the development loop.
-- Internal call-count/order assertions SHOULD be avoided unless ordering is itself the behavior under test.
-- Bug fixes MUST start with a failing regression test/fixture before implementation.
-- Horizontal slicing (all tests first, all code later) MUST NOT be used.
+- New or changed behavior starts with one failing test at the owning layer, then the minimum change to pass, then refactoring (red, green, refactor). Do not write all tests first and all code later.
+- A bug fix starts with a failing regression test or fixture.
+- Tests assert behavior through the service's public methods, not private helpers.
+- Unit-level tests are deterministic and offline. External boundaries are test layers.
+- Atomicity, constraints, RLS, and query semantics are proven only against the real database engine.
+- Avoid call-count and call-order assertions unless ordering is the behavior under test.
 
 ## Required Test Matrix
 
-| Layer | Required tests | Typical doubles |
+| Layer | Required tests | Provide |
 | --- | --- | --- |
-| Shared API contract | representative valid/invalid wire payloads, sensitive-field exclusion, serialization boundaries | no doubles; table-driven Zod parsing |
-| Framework adapter | malformed-body/input validation, envelope/error mapping, boundary auth/rate-limit/observability behavior | controller stub returned by a mocked controller factory |
-| Controller | input-to-command and actor mapping, null-to-domain-error decisions, exactly one downstream call, public response mapping | use-case or service interface stub/spy |
-| Use Case (if present) | orchestration sequence, transaction boundaries, side effects order | spies/mocks for service interfaces |
-| Service | domain rules, SRP behavior, null/not-found semantics, transaction participation decisions | fakes/stubs for repositories + tx manager |
-| Repository | query/persistence contract, transaction context handling, null behavior | integration harness or DB test doubles |
-| Observability/analytics adapters | context isolation, structured fields, vendor mapping, partial destination failure | logger/analytics spies and fixture-backed adapter tests |
+| Contract | Representative valid and invalid payloads decode as expected; server-only fields are absent from `json` variants; encoding round-trips | Nothing; table-driven `Schema.decodeUnknownEffect` |
+| Transport handler | Bad input yields a 400 problem; declared errors yield their tag and status; a defect yields an empty 500; gates reject and admit correctly | Real handlers and gate layers, in-memory services below, `HttpApiTest.groups` client |
+| Controller | Capability authorization per actor; command mapping; exactly the contract's errors | Controller layer, test layers for its service/use case, explicit `CurrentActor` |
+| Use case | Orchestration outcome; what is inside versus after the transaction; outbox intent written | Use-case layer, service test layers, pass-through `SqlClient` |
+| Service | Domain rules and branching; absence and conflict behavior | Service layer, in-memory repository layers |
+| Repository | Query filters and scoping; `Option` on absence; constraint translation; rollback and savepoints | Real database of the production engine |
+| Configuration | Valid, missing, malformed, defaulted, and mode cases | `ConfigProvider.fromUnknown` |
+| Analytics and logging | Typed event recorded; a failing destination does not fail the operation | Recording layers |
 
-## Test Doubles Policy (Global)
+## Test Doubles Policy
 
-Use these definitions consistently across server modules:
+- **Fake**: a working in-memory layer (`UserRepository.layerMemory`). The default.
+- **Stub**: `Layer.succeed(Service, Service.of({...}))` with fixed results.
+- **Partial mock**: `Layer.mock(Service)({ method })`. Unimplemented methods die if called, which doubles as a "not called" assertion.
+- **Recorder**: a layer that appends to a test-visible array or `Ref`.
 
-- **Stub**: fixed response
-- **Spy**: records calls for assertions
-- **Mock**: strict call expectations
-- **Fake**: simplified working implementation (often in-memory)
+Prefer fakes, then stubs, then recorders. Keep a reusable fake beside the port as a static `layerMemory` so every test and the transport tests share one implementation.
 
-Default preference:
-
-1. fixtures + fakes/stubs
-2. spies for interaction checks
-3. mocks only when strict interaction verification is necessary
-
-## Fixtures + Regression Policy
-
-For boundary contracts (transport/provider/adapter payloads), maintain fixtures:
-
-- `golden` (representative valid sample)
-- `minimal` (smallest valid sample)
-- `invalid-*` (expected failures)
-
-Bugfix rule:
-
-- each bug fix MUST add/adjust a fixture or test case that would have caught the bug.
-
-The shared Zod payload contract is tested once at its owner: `src/__tests__/lib/modules/<module>/shared/contracts/` in the single-project mapping, or inside the activated contract package when cross-package. Client and server transport tests verify envelope + payload integration with that schema but do not maintain competing copies of its validation cases.
-
-## Contract Testing Scope
-
-Contract/regression tests are REQUIRED when modules cross unstable boundaries, including:
-
-- external payload contracts (for example webhook/provider payloads)
-- adapter contracts (storage/auth/transport boundaries)
-- scheduler/cron route boundary contracts
-- rate-limit and auth enforcement boundaries
-
-## Dual-Transport Parity (tRPC + OpenAPI)
-
-When a capability is exposed in both transports during migration, parity tests are REQUIRED.
-
-- Same input validation semantics
-- Same business outcome semantics
-- Same error category/code semantics
-- Same auth/rate-limit boundary semantics
-
-See `../runtimes/nodejs/libraries/openapi/parity-testing.md`.
-
-## Profile Endpoint Test Visualization
-
-Create profile is orchestration-heavy and should be tested through a use case boundary.
-
-```text
-create profile path
-
-framework adapter (tRPC, Next.js, Express, Hono, or OpenAPI)
-  -> CreateProfileController
-    -> CreateProfileUseCase
-      -> UserService (resolve/validate user.userId)
-      -> ProfileService
-          -> ProfileRepository
-```
-
-Update profile is single-service and should be tested as controller->service path.
-
-```text
-update profile path
-
-framework adapter (tRPC, Next.js, Express, Hono, or OpenAPI)
-  -> UpdateProfileController
-    -> ProfileService
-      -> ProfileRepository
-```
-
-Recommended test split:
-
-- `CreateProfileUseCase` unit tests: orchestration order, tx boundary, user dependency behavior
-- `CreateProfileController` unit tests: public input/actor mapping and public response mapping
-- `ProfileService` unit tests: update rules and repository interaction
-- transport adapter tests: input/error mapping for each endpoint/procedure
-
-## Layer-Specific Guidance
-
-### Framework Adapter
-
-- Test procedure/handler delegation separately from the real HTTP boundary.
-- Test request parsing and schema validation through the real HTTP adapter.
-- Test known domain errors and unknown errors map to serialized response contracts.
-- Test response-schema drift is sanitized as an internal error, not reported as client validation failure.
-- Do not test command mapping or business rules here; stub the controller.
-
-#### Procedure test: `createCaller` + factory mock
-
-Router tests use `vi.mock` at the module level to replace factory functions, then invoke procedures via `createCaller`:
+## Service Test
 
 ```typescript
-vi.mock("@/modules/reservation/factories/reservation.factory", () => ({
-  makeGetReservationController: vi.fn(),
-}));
+import { assert, layer } from "@effect/vitest"
+import { Effect, Layer } from "effect"
 
-describe("reservationRouter", () => {
-  it("returns reservation on success", async () => {
-    // Arrange
-    const fakeContext = createFakeContext({ userId: "user-1" });
-    const caller = reservationRouter.createCaller(fakeContext);
-    const controllerStub = {
-      execute: vi.fn().mockResolvedValue(mockReservationResponse),
-    } as IGetReservationController;
-    vi.mocked(makeGetReservationController).mockReturnValue(
-      controllerStub,
-    );
+const TestLayer = UserService.layer.pipe(Layer.provide(UserRepository.layerMemory))
 
-    // Act
-    const result = await caller.getById({ id: "res-1" });
-
-    // Assert
-    expect(GetReservationResponseSchema.parse(result.data)).toEqual(
-      expect.objectContaining({ id: "res-1" }),
-    );
-  });
-});
+layer(TestLayer)("UserService", (it) => {
+  it.effect("rejects a duplicate email", () =>
+    Effect.gen(function*() {
+      const users = yield* UserService
+      const input = { email: "a@acme.dev", name: "Ada", passwordHash: "hash" }
+      yield* users.register(input)
+      const error = yield* users.register(input).pipe(Effect.flip)
+      assert.strictEqual(error._tag, "EmailAlreadyRegistered")
+    }))
+})
 ```
 
-Rules:
-- Mock controller factory functions, not controller/service/use-case constructors
-- Use `createCaller(fakeContext)` to invoke procedures without HTTP
-- Assert procedure input, controller delegation, and the success envelope
-- Do not claim `createCaller` verifies the HTTP adapter, context factory,
-  request observability scope, raw-body parsing, or serialized `errorFormatter`
+`layer(...)` builds the layer once for the block and shares it across tests. When tests must not share state, provide the layer per test with `Effect.provide(TestLayer)` inside `it.effect`. Use `Effect.flip` to assert on the error channel and `Effect.exit` to assert on a defect.
 
-#### HTTP adapter integration test
-
-Exercise the actual fetch/Express/Hono entrypoint for transport behavior:
+## Controller Test
 
 ```typescript
-it("serializes a known domain error with request correlation", async () => {
-  vi.mocked(makeGetReservationController).mockReturnValue({
-    execute: vi.fn().mockRejectedValue(new ReservationNotFoundError("res-1")),
-  });
+const TestLayer = UserController.layer.pipe(
+  Layer.provide(Layer.mock(RegisterUser)({})),
+  Layer.provide(Layer.mock(UserService)({}))
+)
 
-  const response = await fetchTestServer("/api/reservations/res-1", {
-    headers: { "x-request-id": "trusted-test-request" },
-  });
-
-  expect(response.status).toBe(404);
-  await expect(response.json()).resolves.toMatchObject({
-    code: "RESERVATION_NOT_FOUND",
-    requestId: expect.any(String),
-  });
-});
+it.effect("forbids people from provisioning users", () =>
+  Effect.gen(function*() {
+    const controller = yield* UserController
+    const error = yield* controller.create(input).pipe(
+      Effect.provideService(CurrentActor, new Actor({ userId, kind: "user" })),
+      Effect.flip
+    )
+    assert.strictEqual(error._tag, "Forbidden")
+  }).pipe(Effect.provide(TestLayer)))
 ```
 
-The HTTP-adapter suite owns malformed JSON/encoding, authentication attachment,
-observability setup, request-ID propagation, envelope serialization, and safe
-unknown-error behavior. A tRPC HTTP test must call its fetch handler or a test
-server—not `createCaller`—when asserting `errorFormatter` output.
+No HTTP types appear. Because `RegisterUser` is an empty mock, the test also proves the use case was not reached.
 
-### Controller
+## Transport Test
 
-- Test with plain contract/application values; do not construct framework requests or tRPC context.
-- Stub the one service or use-case interface selected by the controller.
-- Verify public input and actor values map to the expected internal command.
-- Verify capability-level `null` becomes the correct typed domain error.
-- Verify internal entities/results map to the shared response shape, including serialization such as `Date` to ISO strings.
-- Keep transaction, orchestration, and domain-rule assertions in the owning use-case/service tests.
-
-### Use Case
-
-- Verify orchestration decisions, call ordering, and side-effect timing.
-- Verify transaction scope boundaries (inside vs outside tx work).
-- Use service interface doubles; no DB/network dependencies in usecase unit tests.
-- Inject `AppLogger` and `ProductAnalytics` spies when the use case emits operational logs or product events.
-- Assert structured fields and typed events; do not depend on Pino, Mixpanel, or Google Analytics in unit tests.
-
-### Service
-
-- Test pure domain rules and branching.
-- Test behavior with repository returning null/conflict/existing states.
-- Test transaction participation (`options.tx` path) vs self-owned transactions where supported; for atomic operation ports, test their declared outcomes without requiring a callback transaction API.
-
-**Concrete Pattern: Harness Factory**
-
-Service tests use a `createHarness()` function that wires up all dependencies as stubs:
+`HttpApiTest.groups` builds the generated client wired directly to the handlers, using the same decoding, routing, middleware, and encoding as a real server.
 
 ```typescript
-function createHarness(overrides?: Partial<HarnessOptions>) {
-  const reservationRepo = {
-    findById: vi.fn(),
-    create: vi.fn(),
-    update: vi.fn(),
-    ...overrides?.reservationRepo,
-  };
-  const transactionManager = {
-    run: vi.fn((fn) => fn({})),
-    ...overrides?.transactionManager,
-  };
+import { HttpClientRequest, HttpServer } from "effect/http"
+import { HttpApiMiddleware, HttpApiTest } from "effect/http-api"
 
-  const service = new ReservationService(
-    reservationRepo as IReservationRepository,
-    transactionManager as TransactionManager,
-  );
+const HandlersTest = UsersHandlers.pipe(
+  Layer.provide(UserController.layer),
+  Layer.provide(RegisterUser.layer),
+  Layer.provide(UserService.layer),
+  Layer.provide([UserRepository.layerMemory, PasswordHasherTest, OrganizationServiceTest, SqlPassThrough]),
+  Layer.provideMerge(Layer.mergeAll(AuthenticationLive, RateLimitLive)),
+  Layer.provide([SessionVerifierTest, RateLimiterMemory]),
+  Layer.provideMerge(HttpApiMiddleware.layerProblemDetails())
+)
 
-  return { service, reservationRepo, transactionManager };
-}
+const asMachine = HttpApiMiddleware.layerClient(
+  Authentication,
+  ({ next, request }) => next(HttpClientRequest.bearerToken(request, "machine"))
+)
+const makeClient = HttpApiTest.groups(Api, ["users"])
+
+layer(Layer.mergeAll(HandlersTest, HttpServer.layerServices))("users API", (it) => {
+  it.effect("creates then fetches a user without leaking the password hash", () =>
+    Effect.gen(function*() {
+      const client = yield* makeClient
+      const created = yield* client.users.create({ payload })
+      const fetched = yield* client.users.getById({ params: { id: created.id } })
+      assert.deepStrictEqual(fetched, created)
+      assert.isFalse("passwordHash" in fetched)
+    }).pipe(Effect.provide(asMachine)))
+})
 ```
 
-This provides typed partial stubs for all repository dependencies without touching the DB. Helper functions like `toEntityRecord(partial)` construct records from application-owned types, not ORM/generated database schemas.
+- Middleware layers are provided with `Layer.provideMerge` because the HTTP pipeline resolves them when routes are built.
+- Cover the unauthenticated and wrong-credential cases by providing a different client-side middleware layer.
+- Assert the raw wire format (status, `_tag`, empty 500 body) for at least one declared error and one defect per API, by calling the web handler with a `Request`. The typed client proves the contract; the raw call proves nothing internal leaks.
+- Keep domain assertions out of transport tests.
 
-### Repository
+## Use-Case Test
 
-- Validate persistence semantics and query filters.
-- Validate `options.tx` vs base client usage when shared transactions are supported.
-- For Supabase atomic functions, use real database/API integration tests for preconditions, grants/RLS, rollback, replay, and concurrency. Fake SDK calls do not prove these guarantees.
-- Keep policy-definition assertions in service/domain tests; repository integration tests prove that scoped queries, constraints, and functions enforce the declared contract. Compare the same operation outcomes across implementations actually shipped.
+Provide service test layers and a `SqlClient` whose `withTransaction` runs the effect unchanged. Assert the outcome and the recorded outbox intent. Whether the writes are actually atomic is a repository-level, real-database test.
 
-### Logging and Product Analytics
+## Repository Test
 
-Keep the ports independent in tests:
+- Run against the production database engine with migrations applied. Isolate each test with a schema, database, or rolled-back transaction per test.
+- Assert scoping filters, `Option` on absence, translated constraint errors, and that an unknown `SqlError` is a defect.
+- For atomicity: fail after the first write inside `sql.withTransaction` and assert no rows remain; fail inside a nested transaction and assert only the savepoint rolled back.
+- For a Supabase atomic function or RLS policy, call the real API. A faked SDK proves nothing about grants, rollback, replay, or concurrency.
+- When two implementations of one port ship, run the same behavioral suite against both.
+
+## Time
 
 ```typescript
-const logger = createLoggerSpy();
-const analytics = createProductAnalyticsSpy();
+import { TestClock } from "effect/testing"
 
-const useCase = new CreateUserUseCase(
-  userService,
-  logger,
-  analytics,
-);
-
-await useCase.execute(input);
-
-// `user.created` belongs to UserService; the use-case test does not require a
-// duplicate log from CreateUserUseCase.
-expect(analytics.track).toHaveBeenCalledWith({
-  name: "user_created",
-  userId: "user-1",
-  properties: { signupMethod: "email" },
-});
+it.effect("expires the invitation after seven days", () =>
+  Effect.gen(function*() {
+    const invitation = yield* invitations.create(input)
+    yield* TestClock.adjust("7 days")
+    const error = yield* invitations.accept(invitation.id).pipe(Effect.flip)
+    assert.strictEqual(error._tag, "InvitationExpired")
+  }))
 ```
 
-Required boundaries:
+Application code reads time through `DateTime.now` or `Clock`, never `Date.now()`, so the test clock controls it. Use `it.live` only for tests that need real time or real I/O.
 
-- A logger failure must not change business behavior.
-- A direct analytics delivery failure must not fail a committed business operation.
-- Composite analytics tests verify that one rejected destination does not prevent the others.
-- Outbox tests verify the domain write and analytics delivery intent commit or roll back together.
-- Async observability integration tests verify concurrent requests do not share `requestId`, `traceId`, or `spanId`.
+## Fixtures and Contract Tests
+
+For unstable external boundaries (webhook and provider payloads, storage and auth adapters), keep fixtures: `golden`, `minimal`, and `invalid-*`. Decode them with the boundary's schema. Each bug fix adds or adjusts the fixture that would have caught it.
+
+A wire contract is tested once, at its owner. Client and server tests do not maintain competing copies of its validation cases.
+
+## Logging and Analytics
+
+- A logging failure must not change business behavior. Do not assert on message strings; assert on annotations when a log is itself the requirement, using a recording logger.
+- Provide a recording `ProductAnalytics` layer and assert the typed event.
+- A failing analytics destination must not fail a committed operation or block other destinations.
+- Outbox tests verify the domain write and the delivery intent commit or roll back together.
 
 ## Anti-Patterns
 
-- Over-mocking internals instead of asserting behavior
-- Testing service logic through controller tests only
-- Testing controller mapping through framework-adapter tests only
-- Mocking service/use-case factories in framework-adapter tests instead of the controller factory
-- Skipping fixtures for unstable boundary contracts
-- Using concrete class dependencies that block isolated unit tests
-- Asserting fragile log message strings instead of structured fields
-- Horizontal slicing (bulk test writing followed by bulk implementation) instead of one behavior per red-green loop
+- Testing service rules only through transport tests
+- Mocking a service with `vi.fn()` objects instead of providing a layer
+- Calling `Effect.runPromise` inside a test instead of `it.effect`
+- Faking the database to "prove" a transaction or constraint
+- Sleeping in real time instead of advancing `TestClock`
+- Asserting log message text
+- Bulk test writing followed by bulk implementation
 
 ## Related Docs
 
-- `./conventions.md`
-- `./controllers.md`
-- `./transaction.md`
-- `./error-handling.md`
-- `./observability.md`
-- `./product-analytics.md`
-- `./rate-limiting.md`
-- `./webhook/testing/README.md` (specialized extension for webhook domain)
-- `client/core/testing.md` (shared concepts: AAA pattern, test doubles policy, anti-patterns, naming convention)
-- `https://github.com/mattpocock/skills/tree/main/tdd` (optional reference workflow for red-green-refactor execution)
+- [Conventions](./conventions.md)
+- [Controllers](./controllers.md)
+- [Transaction](./transaction.md)
+- [Error Handling](./error-handling.md)
+- [Webhook Testing](./webhook/testing/README.md)
+- [Client Testing](../../client/core/testing.md)

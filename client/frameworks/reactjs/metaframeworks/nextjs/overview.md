@@ -9,7 +9,7 @@ This section documents **Next.js App Router** patterns that sit on top of the ge
 - Route structure and layout groups
 - Server-side auth guarding using `proxy.ts`
 - Type-safe route definitions and redirects
-- How backend IO adapters plug into the client API architecture (tRPC, route handlers)
+- How the generated API client plugs into the client API architecture
 - Where server-only code lives in the app
 
 ## Next.js Routing Model
@@ -51,27 +51,27 @@ Next.js typically owns:
 
 - server routing + layouts (SSR/RSC)
 - server-only integrations and secrets
-- API surfaces (tRPC handlers, `route.ts`)
+- the API surface: the Effect `HttpApi` mounted through a catch-all `route.ts`, plus provider-managed routes
 
 Client features consume backend data through the **client API architecture**:
 
 - `client/core/client-api-architecture.md`
 
-For the current Next.js adapters:
+For the Next.js mapping (browser runtime, in-process server prefetch, hydration):
 
-- tRPC strategy: `./trpc.md`
-- HTTP route handler strategy: `./ky-fetch.md`
+- `./api-client.md`
 
 ### Usage Guidelines
 
 - Queries/mutations are defined in the query adapter layer (React: `src/features/<feature>/hooks.ts`).
-- Query adapters should depend on `I<Feature>Api` contracts, not transport clients.
-- Feature APIs are class-based (`class <Feature>Api implements I<Feature>Api`) and created via factories.
-- Next.js routes and client feature APIs import one Zod wire contract from `src/lib/modules/<module>/shared/contracts/`.
+- Query adapters depend on the `<Feature>Api` type, not transport clients, and import no `effect` module.
+- Feature APIs are `make<Feature>Api(run)` factories returning Promise-based functions.
+- The server handlers and the generated client share one `HttpApi` definition (`src/lib/api.ts` and `src/lib/modules/<module>/shared/contracts/`).
+- Server Components prefetch by calling controllers in process, never by calling `/api` over HTTP.
 - Components only wire loading/error/UI and never implement transport logic.
 - Reusable invalidation is hook-owned. A component coordinator may sequence a named `useMod*Sync` operation for route/form-local orchestration without owning concrete keys or query-client mechanics.
 - Prefer typed, injected interfaces at each layer to enable testing doubles.
-- Create logger, analytics, transport, and feature APIs through factories in one client composition root.
+- Create logger, analytics, the API `ManagedRuntime` and runner, and feature APIs in one client composition root.
 - Keep browser instances application-scoped; create SSR/request instances only when they capture request context.
 
 Decision matrix and scenarios:
@@ -82,11 +82,11 @@ Decision matrix and scenarios:
 
 Use shared form conventions for consistent UX:
 
-- Use `react-hook-form` + `zodResolver` for all forms.
+- Use `react-hook-form` with an Effect `Schema` form schema through the Standard Schema resolver for all forms.
 - Prefer StandardForm components (`client/frameworks/reactjs/forms-react-hook-form.md`).
 - Use `mutateAsync` in submit handlers; avoid `mutate` in forms.
-- Normalize submit errors to `AppError`.
-- Map validation errors to form fields/root; use toast for non-validation errors.
+- Submit errors arrive as `AppError`.
+- Map field-bound declared errors (by `_tag`) to form fields; use the root error or a toast for the rest.
 - Never reset on error; reset on success only when the flow requires it.
 
 ## Route Types
@@ -111,8 +111,8 @@ proxy.ts
   │  └─ redirect based on route type
   ▼
 Layouts
-  │  ├─ requireSession / requireAdminSession
-  │  └─ render appropriate shell
+  │  ├─ requireActor (redirects to sign-in without a session)
+  │  └─ render the shell for the route type
   ▼
 Pages + Features
 ```
@@ -124,7 +124,7 @@ At metaframework boundaries, you may propagate request metadata for guards and d
 Common examples:
 
 - `x-pathname` for layout/route guard context
-- `x-request-id` for cross-layer error/log correlation
+- `traceparent` (W3C trace context) for cross-layer error/log correlation
 
 Treat header names and exact mechanics as implementation details; the architecture rule is to keep this at boundaries, not in presentation components.
 
@@ -134,18 +134,18 @@ Treat header names and exact mechanics as implementation details; the architectu
 client composition root
   -> createAppLogger(debug sink, optional Sentry sink)
   -> createProductAnalytics(consent-aware adapter)
-  -> createClientApi(transport, logger)
-  -> create<Feature>Api(clientApi, toAppError, logger)
+  -> ManagedRuntime(ApiClient.layer) + makeRunApi(runtime, report -> logger)
+  -> make<Feature>Api(runApi)
 ```
 
 Rules:
 
 - browser infrastructure is created once and reused;
-- SSR dependencies are request-scoped only when they close over headers, cookies, actor, request ID, or trace context;
+- SSR dependencies are request-scoped only when they close over headers, cookies, actor, or trace context;
 - `localStorage.debug` controls only local browser output;
 - Sentry and analytics vendors remain behind adapters/factories;
 - components receive specific ports/hooks, never the complete runtime container; and
-- transport tracing/correlation is injected at the HTTP/tRPC boundary, not passed through feature inputs.
+- transport tracing/correlation is injected at the `ApiClient` layer, not passed through feature inputs.
 
 ## Next.js-Specific Docs
 

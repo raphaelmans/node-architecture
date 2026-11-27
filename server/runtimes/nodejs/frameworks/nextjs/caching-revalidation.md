@@ -57,13 +57,16 @@ Use stable namespace tags:
 
 ## Ownership Rules
 
-- Write paths must own invalidation responsibility for affected tags/paths.
-- Keep invalidation near mutation handlers, not scattered across UI.
+- Next.js cache functions are host APIs. Call them only from host code: a cached data function, a server action, or a secured route. Controllers, services, and use cases never import `next/cache`.
+- A cached function reads through a controller on the shared runtime ([Route Handlers](./route-handlers.md)). Never cache a result that depends on the actor under a tag shared across actors.
+- The host code that triggers a mutation owns invalidating the affected tags or paths, after the controller call succeeds.
+- A mutation that arrives through the mounted `HttpApi` does not pass through host code. If such a mutation must invalidate a Next.js cache, have the client call a server action instead, or expose a small secured invalidation route the client or an outbox consumer calls. Do not import `next/cache` into a handler layer.
+- Keep invalidation near mutation entrypoints, not scattered across UI.
 
 ## Failure Handling
 
-- Invalidation failures should use contextual `AppLogger`; it adds the namespaced request ID and active trace fields.
-- Mutation success should not silently depend on invalidation success for correctness.
+- Log an invalidation failure at the host edge with `Effect.logWarning` inside the runtime, or the host's logger. Do not fail the mutation because of it.
+- Mutation success must not depend on invalidation success for correctness.
 
 ## References
 

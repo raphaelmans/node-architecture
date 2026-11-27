@@ -1,6 +1,6 @@
 # Data Flow Slice
 
-Use this slice for client transport, feature APIs, TanStack Query adapters, mutation sequencing, query keys, tRPC, and HTTP route-handler clients.
+Use this slice for the generated API client, the Promise boundary, feature APIs, TanStack Query adapters, mutation sequencing, and query keys.
 
 ## Contents
 
@@ -22,59 +22,38 @@ components
         -> network
 ```
 
-Responses return in reverse. Logging and analytics branch from their owning layers; they do not become extra hops or extra business parameters.
+Effect is confined to the last two links:
+
+```text
+components / query adapter      plain TypeScript, Promises, AppError
+---------------------------------------------------------------- Promise boundary
+featureApi                      runs effects through one runner, maps to feature models
+clientApi                       generated from the shared contract: encode, send, decode, typed errors
+```
+
+Query adapters and components never import Effect. Logging and analytics branch from their owning layers; they do not become extra hops or extra business parameters.
 
 ## Boundary Contracts
 
-`clientApi` owns:
+`clientApi` is the API client generated from the shared contract definition, exposed as one service. There is no hand-written transport wrapper, no path strings, and no response parsing. It owns:
 
-- transport construction, base URL, auth/header attachment, timeouts, and retry policy;
-- universal response-envelope decoding;
-- typed transport errors and response `requestId` capture;
-- one transport outcome log.
+- base URL, credential attachment, and any global retry or timeout policy;
+- encoding requests and decoding responses and declared errors with the contract schemas;
+- a client-side counterpart for every server gate the contract marks as required for clients. A cookie-session application forwards the request unchanged; a token application reads the current token at call time and never captures one at construction.
 
-`featureApi` owns:
+The **API runner** is the single Promise boundary. One function converts an effect into a Promise, classifies every failure into `AppError`, reports non-declared failures once, and rethrows cancellation as an abort. It is built once in the composition root over one managed runtime that provides the client service.
 
-- domain endpoint paths;
-- shared capability response parsing;
-- pure DTO-to-feature-model mapping;
-- `unknown -> AppError` handoff;
-- contract/mapping diagnostics owned by this boundary.
+`featureApi` is a plain object of functions created by `make<Feature>Api(run)`. Its inferred type, `<Feature>Api`, is the port the query adapter depends on. It owns:
 
-When it emits those diagnostics, load the `telemetry` slice and follow the `AppLogger` event-first signature:
+- which endpoint an operation calls and how arguments map to path, query, and payload;
+- contract type to feature model mapping through pure helpers;
+- composing several endpoint calls into one operation when the feature needs it.
 
-```ts
-logger.error(
-  {
-    eventName: "profile.update.response.invalid",
-    attributes: { "error.type": "api.invalid_response" },
-    error,
-  },
-  "Profile update response violated contract",
-);
-```
+It does not own paths, methods, parsing, status handling, error normalization, reporting, cache behavior, or analytics. There is no separate interface, class, or injected error normalizer per feature; `run` is the only required dependency.
 
-Do not use `logger.error(message, attributes)` and do not normalize a known response-schema failure as a user-input validation error.
+Return the decoded contract type directly when the feature only reads it. Map to a plain feature model when the value crosses a serialization boundary (hydration, storage, messaging), and keep that mapping reusable by server prefetch.
 
-Every feature API follows:
-
-```ts
-interface IProfileApi {
-  getCurrent(): Promise<Profile>;
-  update(input: UpdateProfileInput): Promise<Profile>;
-}
-
-class ProfileApi implements IProfileApi {
-  constructor(private readonly deps: ProfileApiDeps) {}
-}
-
-const createProfileApi = (deps: ProfileApiDeps): IProfileApi =>
-  new ProfileApi(deps);
-```
-
-This shape is required: define the interface, implement an exported class, and expose the factory. Do not replace the class with an inline object returned directly from the factory; the named class is the independently testable implementation boundary.
-
-The query adapter depends on `IProfileApi`, never on Ky, fetch, the tRPC client, or another provider primitive.
+Effect imports are limited to the client service module, the runner, the error module, feature `api.ts`, feature `schemas.ts`, and pure helpers that touch contract types.
 
 ## Query and Mutation Ownership
 
@@ -83,88 +62,89 @@ Keep query/mutation units single-purpose. Query adapters own:
 - query functions and stable keys;
 - dependency guards and composed loading/error state;
 - invalidation, optimistic updates, and cache patches;
+- retry policy;
 - reusable success analytics when the mutation owns that occurrence.
 
-Prefer hook-owned invalidation for reusable mutation behavior. A business coordinator may own route-local `mutate -> sync -> navigate` sequencing, but it calls a named operation from `hooks.ts` or `sync.ts`; it never embeds direct cache-client operations or concrete keys in TSX.
+Forward the server-state library's cancellation signal to the feature function so a cancelled query interrupts the request.
 
-Optimistic updates require an exact snapshot, immutable patch, rollback on error, and reconciliation after settle. If rollback semantics are unclear, use explicit invalidation.
+Prefer hook-owned invalidation for reusable mutation behavior. A business coordinator may own route-local `mutate -> sync -> navigate` sequencing, but it calls a named operation (a `useMod<Feature>Sync()` hook in `sync.ts`, or an export of `hooks.ts`); it never embeds direct cache-client operations or concrete keys in TSX. A hybrid keeps shared invalidation in the mutation hook and exposes route-local additions through such a sync hook.
+
+- Default order: mutate, run required invalidations (in parallel with `Promise.all` when several scopes change; await a single one directly), then navigate. Immediate navigation is a documented exception whose destination tolerates briefly stale cache.
+- Prefer deterministic key scopes over broad cache wipes, and invalidate a whole list scope rather than individual pages.
+- Compose independent query units in a `useMod*` hook that aggregates loading/error state; do not merge unrelated concerns into one "god hook". Gate dependent queries with explicit prerequisite checks.
+- Edit/update forms await invalidation of the active query, then re-sync from refreshed data; do not reset to empty defaults. Invalidation already refetches active matches, so call `refetch()` only when invalidation is configured not to refetch, the target is disabled/inactive, or the flow skips invalidation.
+- Paginated lists keep the previous page as placeholder data to avoid layout shift. Debounce text search (about 300 ms) and feed the debounced value to the query while the input keeps the raw value; gate short searches with `enabled`. Shareable filter, search, and offset-page state lives in the URL (replace history for filters, push for tabs and modals); keep the filter object serializable and include every result-changing value.
+- Effect's own reactive server-state layer (Effect Atoms) is not used; do not mix it with TanStack Query for the same data.
+
+Optimistic updates cancel in-flight refetches, take an exact snapshot, apply an immutable patch, roll back on error, and always invalidate after settle. If rollback semantics are unclear, use explicit invalidation. Every cache patch is immutable: direct transforms for shallow changes, Immer's `produce` for nested or multi-step patches.
 
 ## Query Keys
 
-Select keys by transport pattern:
-
-1. Direct tRPC hooks use the query-key and cache utilities supported by the installed tRPC integration.
-2. An `IFeatureApi` backed by tRPC and requiring cache interop derives keys through that integration's supported adapter rather than reconstructing its internal key format.
-3. Ky, fetch, or realtime-backed adapters use plain key factories under `src/common/query-keys/`.
-
-Resolve exact tRPC utility names and call shapes from the installed packages and current official documentation.
+There is one key strategy: plain, hierarchical, feature-owned key factories in `src/common/query-keys/<feature>.ts` (optional shared normalization helpers in `shared.ts`). Keeping them in `common/` lets cross-feature cache-sync modules coordinate without importing feature internals. The generated client is not a cache and produces no keys.
 
 ```ts
-export const profileKeys = {
-  all: ["profile"] as const,
-  details: () => [...profileKeys.all, "detail"] as const,
-  detail: (id: string) => [...profileKeys.details(), id] as const,
+export const featureQueryKeys = {
+  all: ["feature"] as const,
+  lists: () => [...featureQueryKeys.all, "list"] as const,
+  list: (filters: Filters) => [...featureQueryKeys.lists(), filters] as const,
+  details: () => [...featureQueryKeys.all, "detail"] as const,
+  detail: (id: string) => [...featureQueryKeys.details(), id] as const,
 };
 ```
 
-Include every result-changing dependency. Keep structured inputs serializable. Normalize only when the server treats representations as semantically equivalent, and share that normalization with request mapping.
+- Include every result-changing dependency.
+- Key values are plain data: use the encoded form of contract values (the id string, an ISO date string), never date-time objects, options, redacted values, or class instances. Build the key from the same plain inputs the hook receives, before they are decoded or branded for the request.
+- Keep structured values in the key; TanStack Query hashes object members deterministically, so do not sort or stringify them.
+- Normalize only when the server treats representations as semantically equivalent, and share that normalization with request mapping.
+- List endpoints return `{ items, nextCursor }`. The cursor is the page parameter of an infinite query, not part of the key.
+- Keys stay key-only; the query function lives in the query adapter. Components never construct keys inline.
 
 ## Create Flow
 
 ```text
 CreateForm.onSubmit
   -> await feature mutation(input)
-  -> FeatureApi.create(input)
-  -> ClientApi.post(path, input)
+  -> featureApi.create(input)
+  -> runner -> generated client
   -> network
-  <- envelope data + requestId
-  <- capability schema parse + mapped model
+  <- contract decoding + feature model, or AppError
   +-> completion analytics after success
   +-> cache update/invalidation
   -> toast/navigation
 ```
 
-Do not pass logger, trace ID, request ID, pathname, or analytics context through `create(input)`. Adapters and injected ports own that context.
+Do not pass logger, trace context, pathname, or analytics context through `create(input)`. Adapters and injected ports own that context.
 
 ## Transport Choices
 
-For selected provider-native authentication APIs such as Better Auth, compose the configured SDK as an auth-specific transport behind focused feature APIs. Do not apply the business-envelope decoder to native auth responses. Map results/errors into app-facing values; if provider-reactive session hooks are used, isolate them in integration hooks with one session-state owner and reconcile application caches on identity changes. This does not permit transport calls from presentation components or replace the normal business-request flow.
+There is one transport for application-owned requests: the generated client. Do not introduce a second HTTP wrapper, RPC client, or schema system beside it. A streaming or non-JSON response is declared in the contract and consumed through the same client.
 
-For tRPC:
+For selected provider-native authentication APIs such as Better Auth, compose the configured SDK as an auth-specific transport behind focused feature APIs. Do not model native auth endpoints in the contract definition. Map results/errors into app-facing values; if provider-reactive session hooks are used, isolate them in integration hooks with one session-state owner and reconcile application caches on identity changes. The API client needs only the resulting cookie or token.
 
-- Treat tRPC as a transport adapter, not the feature boundary.
-- Keep shared runtime contracts when a capability may be consumed outside tRPC.
-- Direct tRPC hooks are an incremental compatibility mode only when they stay inside feature hooks and expose app-facing errors/results.
-- Use tRPC utilities for direct-procedure invalidation.
+External APIs and realtime channels that are not part of the application contract use focused client wrappers under `src/common/clients/`, decode their payloads at the adapter boundary, and construct `AppError` there.
 
-For Ky or fetch:
-
-- Construct the client only in `createClientApi`.
-- Decode `{ data }` success envelopes and safe error envelopes at the transport boundary.
-- Throw typed, inspectable transport errors and normalize them before UI exposure.
-- Use plain query-key factories.
+On a server-rendering metaframework, server prefetch runs the capability in process through the server's own runtime and the same controller the HTTP path reaches; it does not call the application's API over HTTP. See the metaframework slice.
 
 ## Review Checklist
 
 - Components do not call transport or inline query definitions.
-- Feature APIs own endpoint paths and response parsing, not cache behavior.
-- Query adapters depend on `I<Feature>Api`.
-- Cache operations and concrete keys stay outside TSX.
-- Direct tRPC compatibility code does not leak raw provider errors.
-- Request and response contracts are shared with the server.
-- Transport and contract failures have separate single reporting owners.
+- The client is generated from the shared contract; no path strings or manual parsing exist on the client.
+- One managed runtime and one runner per browser application; nothing else runs effects.
+- Feature API functions return Promises and reject only with `AppError`.
+- Query adapters depend on the `<Feature>Api` type and import no Effect module.
+- Cache operations and concrete keys stay outside TSX; keys are plain data.
+- The cancellation signal is forwarded to the feature function.
+- Failed API calls have one reporting owner, the runner; declared errors are not reported.
 - Completion analytics emits only after meaningful success.
-- Factories and the composition root own all provider construction.
+- The composition root owns all provider and runtime construction.
 
 ## Official Implementation References
 
+- [Effect documentation](https://effect.website/docs)
 - [TanStack Query React documentation](https://tanstack.com/query/latest/docs/framework/react/overview)
-- [tRPC client documentation](https://trpc.io/docs/client)
-- [tRPC React Query integrations](https://trpc.io/docs/client/react)
-- [Ky documentation](https://github.com/sindresorhus/ky#readme)
 
-TanStack Query owns server-state synchronization, tRPC or Ky supplies transport integration, and the feature API keeps those providers out of components. Preserve that boundary when selecting a new query or transport library; resolve exact utilities and mutation methods from current version-matched sources.
+TanStack Query owns server-state synchronization, the Effect-generated client supplies transport and decoding, and the feature API keeps both out of components. Resolve exact Effect client, runtime, and failure-inspection APIs from the installed version (the package's bundled `AGENTS.md` and type declarations), and TanStack utilities from current version-matched sources.
 
 ## Derivation Sources
 
-Derived from the source repository's client-api-architecture, server-state-tanstack-query, query-keys, conventions, React server-state patterns, Next.js tRPC, and Next.js Ky documents. These paths are provenance only in an installed skill.
+Derived from the source repository's client-api-architecture, server-state-tanstack-query, query-keys, conventions, React server-state patterns, and Next.js API client documents. These paths are provenance only in an installed skill.

@@ -14,7 +14,7 @@ Detect before planning:
 - `next.config.js`, `next.config.mjs`, or supported TypeScript configuration;
 - package module type and path aliases;
 - Server/Client Component boundaries, server actions, route handlers, and SSR request scope;
-- existing environment validation, transport, tRPC/HTTP adapters, cache policy, and test/build setup.
+- existing environment validation, the shared `HttpApi` definition and its mounted route handler, cache policy, and test/build setup.
 
 Retrieve version-applicable official Next.js documentation for configuration formats, router APIs, rendering lifecycle, caching, environment behavior, and production build requirements. Current documentation must be checked rather than inferred from examples in this repository.
 

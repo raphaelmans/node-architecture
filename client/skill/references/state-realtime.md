@@ -26,14 +26,14 @@ Never duplicate server entities into Zustand as an alternative source of truth. 
 
 ## Client Coordination State
 
-Keep stores under `src/features/<feature>/stores/` unless they are genuinely cross-feature. Use an application-scoped Zustand store for app-wide coordination and a context-backed vanilla store when each mounted subtree needs an isolated instance.
+Keep stores under `src/features/<feature>/stores/`; promote to `src/common/` only when several features share them. Use an application-scoped Zustand store for app-wide coordination and a context-backed vanilla store when each mounted subtree needs an isolated instance.
 
 - Select primitives or narrow projections rather than the whole store.
 - Use shallow comparison for multi-value projections when appropriate.
 - Persist only an explicit allowlist through the installed store library's supported persistence selector.
 - Do not render browser-storage state as authoritative before hydration in SSR applications.
 
-Use a state machine when transitions, guards, and actions are the domain of the interaction rather than accumulating conditional `useState` branches.
+Use a state machine (XState, under `src/features/<feature>/machines/`) when transitions, guards, and actions are the domain of the interaction rather than accumulating conditional `useState` branches. Test guards and actions separately from the machine definition.
 
 ## URL State
 
@@ -47,6 +47,8 @@ When URL state is selected for a Next.js implementation, also read [Next.js Rout
 - Reset page state when result-changing filters change.
 - Debounce free-text search before using it in a query key; do not debounce selects or toggles.
 - Include every result-changing URL value in the query key.
+- Never put secrets, large payloads, drafts, or disposable presentation state in the URL.
+- nuqs parses query-string representation and defaults; the feature's Effect `Schema` still owns business and cross-field validity.
 
 ## Realtime Boundaries
 
@@ -62,7 +64,9 @@ provider transport
 - The lifecycle adapter owns subscribe/unsubscribe and reconnect-gap bookkeeping.
 - The cache strategy applies a safe immutable patch or invalidates the smallest known scope.
 
-Provider SDK types, database rows, channel objects, and SDK errors must not escape into feature hooks or components.
+Provider SDK types, database rows, channel objects, and SDK errors must not escape into feature hooks or components. The feature realtime API (`realtime-api.ts`, with its `realtime-api.runtime.ts` accessor) is constructed by the composition root and is application-scoped in the browser unless it captures subscriber-specific context; tests inject fake transports and never connect to a live provider.
+
+Operational ownership: the transport adapter logs connection failures and retry exhaustion (sanitized channel/topic) through `AppLogger`; the feature realtime API reports invalid payloads or mapping failures; the lifecycle/cache coordinator reports only meaningful reconnect/resync outcomes. Retry/backoff stays in the transport; resynchronization stays in the coordinator.
 
 ## Cache and Reconnection
 
@@ -80,9 +84,9 @@ Reconnect policy:
 - On the next successful connection, invalidate affected scopes once.
 - If ordering matters, carry a monotonic sequence/version and ignore stale events.
 
-In React, subscribe inside an effect, return idempotent teardown, resolve a stable composition-root-owned realtime API, and keep non-rendering connection bookkeeping in refs. Test with a fake feature realtime API and a fresh server-state cache client.
+In React, one `useMod<Feature>RealtimeSync` hook per subscribing subtree subscribes inside an effect, returns idempotent teardown, resolves a stable composition-root-owned realtime API (never constructed during render), and keeps non-rendering connection bookkeeping in refs. If connection state is user-visible, expose a small derived UI state rather than the provider status enum. Test with a fake feature realtime API and a fresh server-state cache client; test pure event reducers separately.
 
-For Supabase, keep publication, replica identity, grants, and RLS in reviewed server/database migrations. Client setup code must not apply production SQL.
+For Supabase, construct the client in the composition root and inject it into a realtime adapter that owns channel names, filters, status mapping into the core connection-state union, provider-private payload validation, and idempotent channel removal. INSERT-only subscriptions fit only an intentionally append-only event log; entity tables relying on UPDATE/DELETE need their own event contract and reducer, decided per feature. Keep publication, replica identity, grants, and RLS in reviewed server/database migrations; client setup code must not apply production SQL. Live Supabase tests belong to the integration suite, not the client unit loop.
 
 ## Review Checklist
 

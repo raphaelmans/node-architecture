@@ -1,6 +1,6 @@
 ---
 name: development
-description: Create a navigation-only ARCHITECTURE.md reference index and minimal agent entrypoint from installed guidance and repository concerns. Configure, explain, review, and troubleshoot local application startup, stable origins, and concurrent worktrees. Install and configure Portless for Next.js, Express, Hono, and other Node.js HTTP servers, including Turborepo workspaces. Production deployment is outside this skill.
+description: Create a navigation-only ARCHITECTURE.md reference index and minimal agent entrypoint from installed guidance and repository concerns. Configure, explain, review, and troubleshoot local application startup, stable origins, and concurrent worktrees. Install and configure Portless for Next.js, Effect HTTP servers on Node.js, and other Node.js HTTP servers, including Turborepo workspaces. Production deployment is outside this skill.
 ---
 
 # Development
@@ -16,11 +16,11 @@ For local startup, setup, review and troubleshooting, read [foundations](referen
 | [init](references/init.md) | Creating or refreshing the architecture reference index and minimal entrypoint pointer |
 | [portless](references/portless.md) | Portless installation, startup, routing, or worktree integration |
 | [nextjs](references/nextjs.md) | A Next.js app, including its integrated server routes |
-| [nodejs](references/nodejs.md) | An Express, Hono, or other Node.js HTTP server process |
+| [nodejs](references/nodejs.md) | An Effect HTTP server or other Node.js HTTP server process |
 
 For a Next.js frontend and separate API, load both runtime mappings plus Portless. Do not load the generic Node.js mapping merely because Next.js runs on Node. Other server frameworks use the Node.js contract with their own version-matched official startup documentation; non-HTTP workers do not need proxy routes.
 
-Examples: `$development setup nextjs`, `$development setup hono`, `$development setup nextjs and express in this monorepo`, `$development troubleshoot worktree callbacks`. Treat `express`, `hono`, and `node` as selectors for `nodejs` while preserving the detected framework.
+Examples: `$development setup nextjs`, `$development setup nodejs`, `$development setup nextjs and nodejs in this monorepo`, `$development troubleshoot worktree callbacks`. Treat `node`, `effect`, and a named Node.js HTTP framework as selectors for `nodejs` while preserving the detected server.
 
 Inspect the consuming repository and installed versions. Resolve version-sensitive behavior from matching official documentation before changing files or installing tools. Keep application code unaware of the development proxy by supplying its existing origin variable at startup.
 

@@ -1,53 +1,52 @@
 # Cron Routes (Next.js)
 
-> Conventions for scheduled jobs implemented as Next.js route handlers.
+> A scheduled trigger is a foreign-protocol route that runs one bounded drain through a controller.
 
-## Purpose
+Entrypoint duties are in [entrypoint kinds](../../../../core/controllers.md#entrypoint-kinds). What a drain claims, delivers, and retries is in [Async Jobs + Outbox](../../../../core/async-jobs-outbox.md#dispatcher). This page covers only what Next.js and the scheduler add.
 
-Standardize cron-triggered routes for safety, observability, and retry tolerance.
+## Shape
 
-## Authentication
+```typescript
+// src/app/api/cron/dispatch-outbox/route.ts
+import { runtime } from "@/shared/infra/runtime"
 
-- Require explicit cron auth (shared secret/signature/header contract).
-- Reject unauthorized requests early with clear 401/403 response.
+export const dynamic = "force-dynamic"
 
-## Idempotency + Safety
+export async function GET(request: Request) {
+  if (!(await verifySchedulerRequest(request))) {
+    return new Response(null, { status: 401 })
+  }
+  const result = await runtime.runPromise(
+    OutboxController.use((controller) => controller.drain({ limit: 100 })).pipe(
+      Effect.provideService(CurrentActor, schedulerActor),
+      Effect.withSpan("cron.dispatch-outbox")
+    )
+  )
+  return Response.json(result)
+}
+```
 
-- Design handlers to be retry-safe.
-- Process in bounded batches.
-- Keep state transitions explicit (for example queued -> processing -> done).
-- Use transactions for multi-step state changes.
+- The route is a dedicated file, not an `HttpApi` endpoint. It is more specific than the catch-all mount, so it takes precedence, and it stays out of the public contract and the generated client.
+- `schedulerActor` is the explicit machine actor this entrypoint constructs ([Other Callers](../../../../core/controllers.md#other-callers)). The route uses the raw runtime form, not `runServer`, because there is no user session.
+- Return the drain's result directly. A total failure is a non-2xx status.
 
-## Response Contract
+## Scheduler Authentication
 
-Return structured JSON containing:
+- Verify the scheduler's shared secret or signature before running anything. Compare secrets in constant time.
+- The secret comes from validated configuration through a small infrastructure service, never from `process.env` in the route.
+- Reject unauthorized requests with `401` and an empty body.
 
-- the standard `{ data: ... }` success envelope
-- processed count(s) inside `data`
-- timestamp inside `data`
-- optional safe per-item outcomes for partial-failure cases
+## Platform Limits
 
-Do not add a redundant `success` boolean. HTTP status plus the canonical error
-body represents total failure; typed item outcomes represent partial failure.
+- `dynamic = "force-dynamic"` keeps the route from being statically optimized.
+- Prefer `GET` unless the scheduler sends a payload.
+- Schedulers retry and overlap. Keep one invocation within the platform's execution limit and leave remaining work for the next run.
+- Keep the schedule definition beside the deployment configuration.
+- When the platform offers a durable scheduler or the deployable has a long-running worker, run the dispatcher there and keep the route as a trigger only.
 
-## Logging
+## Checklist
 
-Log start/end and failure with:
-
-- cron job name/event key
-- processed counts
-- error details when applicable
-
-The contextual `AppLogger` adds the invocation/request ID and active trace
-fields. Cron code does not pass or repeat them manually.
-
-## Runtime Notes
-
-- Prefer `GET` for scheduler trigger endpoints unless payload is required.
-- Use `export const dynamic = "force-dynamic"` when static optimization is undesirable.
-- Keep cron schedule configuration close to deployment config documentation.
-
-## Related Patterns
-
-- Async job model: `../../../../core/async-jobs-outbox.md`
-- Core rate-limiting contract (if cron endpoint is externally callable): `../../../../core/rate-limiting.md`
+- [ ] Request authenticated before any work
+- [ ] Explicit machine actor, one controller call through the shared runtime
+- [ ] One bounded drain per invocation, within the platform limit
+- [ ] Not part of the public `HttpApi`

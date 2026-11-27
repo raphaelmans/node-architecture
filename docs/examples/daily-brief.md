@@ -1,8 +1,8 @@
 # Daily Brief: a worked AI feature
 
-Status: proposed application of the architecture playbook, captured 2026-11-14 for review. This is a product example, not a new universal contract or a migration of Ample. Method names in the proposed call trees are illustrative application APIs, not Mastra or AI SDK APIs.
+Status: proposed application of the architecture playbook, captured 2026-11-14 and restated on 2026-11-28 for the Effect branch. This is a product example, not a new universal contract or a migration of Ample. Service and method names in the call trees are illustrative application APIs. The inspected source uses Mastra and the AI SDK; the proposal below uses `HttpApi`, controllers, `effect/workflow`, and `effect/ai`.
 
-Read with [AI boundaries](../../server/core/ai-boundaries.md), [controllers](../../server/core/controllers.md), [transactions](../../server/core/transaction.md), and [async jobs and outbox](../../server/core/async-jobs-outbox.md). Open the [interactive method call tree](../../assets/daily-brief-call-stack.html).
+Read with [AI boundaries](../../server/core/ai-boundaries.md), [controllers](../../server/core/controllers.md), [transactions](../../server/core/transaction.md), and [async jobs and outbox](../../server/core/async-jobs-outbox.md). The [interactive method call tree](../../assets/daily-brief-call-stack.html) still shows the pre-Effect call tree from the main branch; the structure is the same, the mechanisms differ.
 
 ## Product feature
 
@@ -48,192 +48,205 @@ The repo also contains an older `daily-brief-ingestion.ts`; this example follows
 
 ## Proposed replication under the playbook
 
-Use a workflow because the feature has several external calls, persisted progress, and repeatable stages. Select durable storage and a runner with verified checkpoint/restart behavior; the workflow definition alone does not provide those guarantees. A model does not need to decide the sequence, so an autonomous agent is not required. An optional agent tool may request the same public start operation as the UI.
+Use a workflow because the feature has several external calls, persisted progress, and independently retryable stages. A model does not need to decide the sequence, so an agent is not required. An optional agent tool may request the same public start operation as the UI.
 
-The composition root creates provider adapters and scoped application factories. Mastra business steps receive narrow controller factories and invoke one framework-neutral controller. The controller delegates to one use case or service. Pure engine mapping or suspension needs no controller. This example uses direct step-to-controller calls; native tool-as-step composition is also allowed when it preserves the same protected controller boundary. Steps never select services through a builder or write business tables.
+The mechanisms on this branch:
+
+| Concern | Mechanism |
+| --- | --- |
+| Start, read, and decision endpoints | `HttpApi` group `dailyBrief`, handlers call `BriefController` |
+| Operation boundary for every caller | `BriefController` and `NewsController` (`Context.Service`), requiring `CurrentActor` |
+| Sequence, retries, per-item isolation, suspension | `effect/workflow`: one `Workflow`, one workflow activity (`Activity`) per business step |
+| Durable execution | `ClusterWorkflowEngine` with SQL storage in the worker deployable |
+| Model calls | `LanguageModel` / `EmbeddingModel` service keys inside module services; provider layers at the composition root |
+| External search and email | Provider services (`NewsSearch`, `Email`) |
+| Start and email handoff | Outbox rows written in the business transaction |
+
+The worker's composition root provides the workflow layer, the controllers and everything inward of them, the engine, and the provider layers. A workflow activity resolves nothing itself: the workflow layer (`DailyBriefLive`) yields the controllers once and each activity calls one method. The workflow body only sequences, branches, and suspends. It never selects services or writes business tables.
+
+### Workflow definition
+
+```typescript
+// modules/brief/workflows/daily-brief.workflow.ts (server-only)
+export const DailyBrief = Workflow.make("DailyBrief", {
+  payload: {
+    runId: BriefRunId,
+    initiatorId: UserId,
+    scope: BriefScope            // verified recipient, company, audience selection, variant, brief date
+  },
+  success: BriefOutcome,         // completed | noNewOpportunities | accessRevoked
+  error: BriefFailed,
+  idempotencyKey: ({ runId }) => runId
+})
+```
+
+This is the workflow of the [core example](../../server/core/ai-boundaries.md#workflows) with the same `runId` and `initiatorId` fields. It carries a `scope` in place of `organizationId` because a brief is scoped to a recipient and audience, and it reports revoked access as a `BriefOutcome` instead of failing with `Forbidden`.
+
+The application run id is the idempotency key, so the engine's execution id is a function of it. A duplicate start attaches to the existing execution rather than creating another run. The request key that produces the run includes the authorized recipient, date, variant, and selected audience; an intentional regeneration is a separately identified revision. Date boundaries are explicit product policy, not the worker's local timezone.
+
+Scope records the verified recipient, company, audience selection, and the initiator who requested the brief. Do not infer an organization from a company id; map to organization scope only where the consuming product establishes that tenancy.
+
+Activities have no session. `executionIdentity(payload)` builds the [execution identity](../../server/core/ai-boundaries.md#workflows), a machine actor acting for the recorded initiator, and the workflow provides it as `CurrentActor` to every controller call. Every business operation reloads the run, checks its allowed transition, and asks `BriefAccessService` whether that initiator may still prepare this brief. Access revoked mid-run ends the run as `accessRevoked`; it does not finish on permission that held only at start. A scheduled brief names the scheduling capability as initiator and is authorized by its scope.
 
 ### 1. Start and return a run id
 
 ```text
-HTTP adapter OR requestDailyBrief tool
-  resolve actor from authenticated context; validate input
-  StartDailyBriefController.execute(input, actor)
-    StartDailyBriefUseCase.execute(command, actor)
+POST /daily-briefs  (HttpApi handler)  OR  RequestDailyBrief tool (toolkit handler)
+  CurrentActor from the Authentication gate / the invoking run
+  BriefController.start(input)                              requires CurrentActor
+    StartDailyBrief.execute(command)                        [use case]
       BriefAccessService.requireCanPrepare(actor, recipient, company, audience)
-      transaction
+      sql.withTransaction
         BriefRunService.createOrGet(requestKey, validatedScope)
-        OutboxService.enqueueOnce(startBrief, runId)
-      return { runId, status }
+        Outbox.enqueue(startBrief, runId)                   idempotency key: start:<runId>
+      return { runId, status }                              202 Accepted
 
-AFTER COMMIT — separate execution, not the same JavaScript stack
-WorkflowDispatchWorker.handle(startBrief)
-  WorkflowRunner.start(runId, persistedScope)        [port → Mastra adapter]
+AFTER COMMIT - worker deployable, separate fiber and process
+OutboxDispatcher.handle(startBrief)
+  DailyBrief.execute({ runId, initiatorId, scope }, { discard: true })
 ```
 
-The application run id is also the engine run id. Duplicate start delivery attaches to or observes that run rather than creating another one. The request key includes the authorized recipient, date, variant, and selected audience where applicable; an intentional regeneration is a separately identified revision. Date boundaries are explicit product policy, not the worker's local timezone.
-
-Scope records the verified recipient, company, audience selection, and the initiator who requested the brief. Do not infer an organization from a company id; map to organization scope only where the consuming product establishes that tenancy.
-
-Steps have no session. Each step adapter builds `runActor`, the [execution identity](../../server/core/ai-boundaries.md#workflow-steps-call-application-operations): a system principal acting for the recorded initiator. Every business operation reloads the run, checks its allowed transition, and asks `BriefAccessService` whether that initiator may still prepare this brief. Access revoked mid-run ends the run as `accessRevoked`; it does not finish on permission that held only at start. A scheduled brief names the scheduling capability as initiator and is authorized by its scope.
+The HTTP endpoint and the tool share `BriefController.start` and the same contract schemas, so they authorize identically and return the same run contract.
 
 ### 2. Resolve context
 
 ```text
-loadContextStep.execute({ runId, scope })             [Mastra adapter]
-  PrepareBriefContextController.execute(input, runActor)
-    PrepareBriefContextUseCase.execute(runId, runActor)
-      BriefAccessService.requireStillAllowed(runActor, scope)
+Activity "prepareContext"
+  BriefController.prepareContext({ runId })                 provided CurrentActor = executionIdentity(payload)
+    PrepareBriefContext.execute(runId)                      [use case]
+      BriefAccessService.requireStillAllowed(actor, scope)
       BriefContextService.loadAuthorizedInputs(scope)
       CompanySummaryService.summarize(company)
-        ModelGateway.generateStructured(prompt, schema, model)
-          AiSdkModelAdapter → model provider
+        LanguageModel.generateObject({ prompt, schema: CompanySummary })
+          provider layer -> model provider
       BriefDraftService.saveContext(runId, context)
-    return { runId, scope, contextId }
+  returns { contextId }
 ```
 
-Module services own prompts and output schemas. The shared model gateway owns provider calls, validation, usage, and translated provider failures. A rejected generated value becomes an explicit application result; it is not passed downstream as a valid draft.
+Module services own prompts and output schemas. The `LanguageModel` service owns the provider call, decoding, and usage. A response that does not decode is the structured-output reason of `AiError`; the service turns it into an explicit application result and does not pass it downstream as a valid draft.
 
 ### 3. Discover, then resolve each candidate
 
-This is the requested search-to-database path, split into two business steps. Discovery runs once. Each candidate then runs as its own step through the engine's iteration with bounded concurrency, so one failed embedding retries one candidate instead of repeating the search and every earlier model call.
+Discovery runs once. Each candidate then runs as its own activity with bounded concurrency, so one failed embedding retries one candidate instead of repeating the search and every earlier model call.
 
 ```text
-discoverNewsStep.execute({ runId, scope })            [Mastra adapter]
-  DiscoverBriefNewsController.execute(input, runActor)
-    DiscoverBriefNewsUseCase.execute(runId, runActor)   [application]
-      BriefAccessService.requireStillAllowed(runActor, scope)
+Activity "discoverNews"
+  NewsController.discoverForBrief({ runId })                provided executionIdentity
+    DiscoverBriefNews.execute(runId)                        [use case]
+      BriefAccessService.requireStillAllowed(actor, scope)
       BriefContextService.load(runId, scope)
       NewsDiscoveryService.search(context, variant)
-        NewsSearchPort.search(query)                   [port]
-          SearchProviderAdapter → external search
-      BriefDraftService.saveCandidates(runId, items)   [raw items + source evidence]
-    return { runId, scope, candidateIds }
+        NewsSearch.search(query)                            [provider service -> external search]
+      BriefDraftService.saveCandidates(runId, items)        raw items + source evidence
+  returns { candidateIds }
 
-ENGINE ITERATION — one step per candidateId, bounded concurrency
+Effect.forEach(candidateIds, { concurrency: 4 })            workflow body, no business logic
 
-resolveNewsCandidateStep.execute({ runId, scope, candidateId })
-  ResolveNewsCandidateController.execute(input, runActor)
-    ResolveNewsCandidateUseCase.execute(candidateId, runActor)
+Activity "resolveCandidate/<candidateId>"                   Activity.retry: bounded, transient failures only
+  NewsController.resolveCandidate({ runId, candidateId })   provided executionIdentity
+    ResolveNewsCandidate.execute(candidateId)               [use case]
       NewsNormalizationService.normalize(item)
         map known fields; preserve source evidence
-        ModelGateway.generateStructured(...)          [only if extraction needs AI]
-        validate NewsCandidate                        [application object, not DB row]
+        LanguageModel.generateObject(...)                   only if extraction needs AI
+        decode NewsCandidate                                application record, not a DB row
       NewsIdentityService.findExact(sourceKey, scope)
         NewsRepository.findBySourceKey(sourceKey, scope)
-      if exact existing → reuse storyId; skip embedding
+      if exact existing -> reuse storyId; skip embedding
       else
         NewsEmbeddingService.embed(candidate)
-          ModelGateway.embed(canonicalText, model)
-            AiSdkModelAdapter → embedding provider
+          EmbeddingModel.embed(canonicalText)
         NewsIdentityService.findSimilar(candidate, vector, scope)
           NewsRepository.findSimilar(vector, modelVersion, scope)
           DuplicatePolicy.decide(candidate, matches)
         branch on decision
-          same event → link as another source of the existing story; reuse storyId
-          new → NewsCatalogService.accept(candidate, vector, scope)
-            NewsRepository.insertOrGetBySourceKey(...) [atomic DB operation]
+          same event -> link as another source of the existing story; reuse storyId
+          new -> NewsCatalogService.accept(candidate, vector, scope)
+            NewsRepository.insertOrGetBySourceKey(...)      atomic statement
       BriefDraftService.recordDisposition(runId, candidateId, decision, evidence)
-    return { candidateId, disposition, storyId }
+  returns { disposition, storyId }
 ```
 
-Search adapters may encapsulate provider-owned grounded search. Application-owned normalization, summaries, interview writing, and embeddings use the model gateway. The gateway's structured result is still an application candidate; the repository alone maps it into a database row.
+Each per-item activity name includes the candidate id, so the engine records each one separately. When retries are exhausted, the workflow body catches that activity's failure and runs a short `markCandidateFailed/<candidateId>` activity whose controller call records the candidate as `failed`; the run continues with the others.
+
+Search providers may encapsulate provider-owned grounded search. Application-owned normalization, summaries, interview writing, and embeddings use the model gateway services. The decoded result is still an application candidate; the repository alone maps it into a row.
 
 The exact source-key lookup runs before embedding. An exact duplicate costs one indexed read and no model call. The lookup also checks candidates already resolved in this run.
 
-No accepted new story is inserted until its embedding succeeds. Raw candidates saved by discovery are recovery data, not accepted catalog stories. Store embedding model/version and dimensions with the vector and compare only compatible representations. If embedding fails, the candidate's step fails and retries alone; when retries are exhausted, record the candidate as `failed` and let the run continue with the others.
+No accepted new story is inserted until its embedding succeeds. Raw candidates saved by discovery are recovery data, not accepted catalog stories. Store the embedding model, version, and dimensions with the vector and compare only compatible representations.
 
 ### 4. Generate interview opportunities
 
 ```text
-prepareInterviewsStep.execute({ runId, scope })
-  PrepareBriefInterviewsController.execute(input, runActor)
-    PrepareBriefInterviewsUseCase.execute(runId, runActor)
+Activity "prepareInterviews"
+  BriefController.prepareInterviews({ runId })              provided executionIdentity
+    PrepareBriefInterviews.execute(runId)                   [use case]
       BriefDraftService.getAcceptedStories(runId, scope)
       InterviewOpportunityService.excludeAlreadyOffered(recipient, audience, storyIds)
       InterviewTopicService.generate(context, eligibleCustomerStories)
-        ModelGateway.generateStructured(topicPrompt, topicSchema, model)
+        LanguageModel.generateObject({ schema: InterviewTopics })
       InterviewDraftService.generate(topics)
-        ModelGateway.generateStructured(interviewPrompt, interviewSchema, model)
+        LanguageModel.generateObject({ schema: InterviewDraft })
       BriefDraftService.saveInterviews(runId, validatedDrafts)
 ```
 
-Preserve the current audience/customer-news grounding for interview topics. Industry and competitor news can still appear in the brief. Moving duplicate checks ahead of interview generation avoids paying to generate opportunities that will be discarded. Final persistence must recheck uniqueness because another run can race this one.
+Preserve the current audience and customer-news grounding for interview topics. Industry and competitor news can still appear in the brief. Moving duplicate checks ahead of interview generation avoids paying to generate opportunities that will be discarded. Final persistence must recheck uniqueness because another run can race this one.
 
 ### 5. Compose, commit, deliver, and read
 
 ```text
-composeBriefStep.execute({ runId, scope })
-  ComposeDailyBriefController.execute(input, runActor)
-    ComposeDailyBriefUseCase.execute(runId, runActor)
+Activity "composeBrief"
+  BriefController.compose({ runId })                        provided executionIdentity
+    ComposeDailyBrief.execute(runId)
       BriefCopyService.compose(acceptedNews, interviewDrafts)
-        ModelGateway.generateStructured(prompt, schema, model)
+        LanguageModel.generateObject({ schema: BriefCopy })
       BriefDraftService.saveCopy(runId, validatedCopy)
 
-publishBriefStep.execute({ runId, scope })
-  PublishDailyBriefController.execute(input, runActor)
-    PublishDailyBriefUseCase.execute(runId, runActor)
-      BriefAccessService.requireStillAllowed(runActor, scope)
-      transaction OR one equivalent atomic repository operation
+Activity "publishBrief"
+  BriefController.publish({ runId })                        provided executionIdentity
+    PublishDailyBrief.execute(runId)                        [use case]
+      BriefAccessService.requireStillAllowed(actor, scope)
+      sql.withTransaction
         InterviewOpportunityService.createOnce(recipient, audience, storyId)
         InterviewService.persistDraftsAndInvitations(...)
         DailyBriefService.publish(runId, newsLinks, interviewLinks, copy)
         BriefRunService.markCompleted(runId, result)
-        OutboxService.enqueueOnce(briefEmail, runId)    [only if delivery enabled]
+        Outbox.enqueue(briefEmail, runId)                   only if delivery enabled
 
-AFTER COMMIT — independent delivery worker
-DeliverBriefEmailUseCase.execute(deliveryId)
+AFTER COMMIT - outbox dispatcher
+DeliverBriefEmail.execute(deliveryId)
   BriefDeliveryService.loadAndClaim(deliveryId)
-  EmailPort.send(content, stableDeliveryKey)
+  Email.send(content, stableDeliveryKey)                    [provider service]
   BriefDeliveryService.recordOutcome(deliveryId)
 
-Client feature → query adapter → featureApi → network
-  GetDailyBriefController.execute(input, actor)
+Client feature -> query adapter -> featureApi -> generated HttpApiClient
+  GET /daily-briefs/:runId
+  BriefController.get({ runId })                            CurrentActor from the Authentication gate
     DailyBriefQueryService.getAuthorizedBrief(runId, actor)
-      DailyBriefRepository → application records
+      DailyBriefRepository -> application records
 ```
 
 Search, model calls, and email sending occur outside database transactions. The outbox makes delivery recoverable; provider idempotency support and reconciliation determine whether duplicate external sends can be prevented. Do not claim exactly-once email merely because an outbox exists. With delivery disabled, publish the feed without enqueueing email, matching the inspected workflow's preference.
 
-The UI reads application progress/results. It does not inspect Mastra snapshots or infer completion from elapsed time. A failed retryable step records its failure and attempt; retry policies and guarded transitions determine when the run becomes terminally failed. Retrying a completed stage reuses its recorded output.
+The UI reads application progress and results from the run record. It does not poll the workflow engine or infer completion from elapsed time. A failed retryable activity records its failure and attempt on the run; retry policy and guarded transitions determine when the run becomes terminally failed. A replayed activity returns its recorded result, and each operation is still safe to repeat through its own guarded writes.
 
-## Where Zod Fits
+## Where Schema Fits
 
-Zod is the TypeScript implementation of the playbook's executable data contracts. It already underpins [public API contracts](../../server/core/api-contracts-zod-first.md); the [AI schema ownership rules](../../server/core/ai-boundaries.md#schema-ownership-and-validation) extend that same discipline to model calls and workflow inputs. It is used at boundaries throughout this feature, not inserted as another layer between controllers and services.
+Effect `Schema` is the executable data contract at every boundary of this feature. It already underpins [public API contracts](../../server/core/api-contracts-schema-first.md); the [AI schema ownership rules](../../server/core/ai-boundaries.md#schema-ownership) extend the same discipline to model calls and workflow payloads. It is used at boundaries, not inserted as another layer between controllers and services.
 
-The inspected Ample source already defines Zod schemas in `src/mastra/schemas/daily-brief.ts`, including `BriefNewsItemSchema`, interview/topic schemas, and step schemas. Some are composed from database-derived schemas, and application model services import schemas from the Mastra folder. The proposed ownership reverses that dependency: application modules define their contracts independently; Mastra and provider adapters consume them.
+The inspected Ample source defines Zod schemas in `src/mastra/schemas/daily-brief.ts`, including `BriefNewsItemSchema`, interview and topic schemas, and step schemas. Some are composed from database-derived schemas, and application model services import schemas from the Mastra folder. The proposed ownership reverses that dependency: application modules define their schemas independently; the workflow and provider layers consume them.
 
-| Proposed schema | Owner and placement | Where it runs |
+| Proposed schema | Owner and placement | Where it decodes |
 | --- | --- | --- |
-| `StartDailyBriefInputSchema`, `StartDailyBriefResponseSchema`, `GetDailyBriefResponseSchema` | Brief module's shared wire contracts | HTTP/tool adapters parse input and response; client parses the network response using the same schema |
-| `BriefStepInputSchema` | Brief module's server-only internal contracts | Each workflow entry/resumed step validates serialized `runId` and scope; application logic separately checks access and run state |
-| `NewsCandidateSchema` | News module's server-only normalization contracts | Normalization validates mapped search data; when AI extraction is needed, the gateway validates model output against this same schema |
-| `InterviewTopicsSchema`, `InterviewDraftSchema`, `BriefCopySchema` | Owning module's server-only generation contracts | Services pass their schema with the prompt; the gateway returns either an accepted typed value or a rejected-output result |
-| `EmbeddingResultSchema` | Shared model gateway's application-owned result contract | Adapter validates finite vector values and expected dimensions; the news service checks representation compatibility |
-| Persistence row schema, if needed | Repository adapter only | Maps a validated application candidate to storage fields; database constraints still enforce identity and integrity |
+| `StartDailyBriefPayload`, `BriefRunStatus`, `DailyBriefView` (wire) and public errors | Brief module's shared contracts, in the `dailyBrief` `HttpApiGroup` | `HttpApi` on the server; the generated client on the browser; the tool definition reuses them |
+| `DailyBrief` workflow payload, `BriefOutcome`, activity results | Brief module, server-only, beside the workflow | The engine on start, replay, and resume; application logic separately checks access and run state |
+| `NewsCandidate` | News module, server-only | Normalization decodes mapped search data; when AI extraction is needed, `generateObject` decodes model output against the same schema |
+| `InterviewTopics`, `InterviewDraft`, `BriefCopy`, `CompanySummary` | The owning module, server-only, beside the service that prompts | `generateObject`; a mismatch is a rejected-output result |
+| Embedding vector | The gateway's response type | The provider layer; the news service checks model and dimension compatibility |
+| Record variants for persistence | Each record's `Model.Class` | The repository; database constraints still enforce identity and integrity |
 
-These names illustrate ownership; they are not newly implemented schemas. In one project, public brief contracts live under `src/lib/modules/daily-brief/shared/contracts/`; internal generation contracts stay beside the owning module's services or in its server-only schema folder. In a monorepo, activate a shared contract package only when the wire contract crosses package boundaries. Derive types from their schemas rather than writing a second shape by hand.
+These names illustrate ownership; they are not implemented schemas. In one project, public brief contracts live under `src/lib/modules/brief/shared/contracts/`; generation and workflow schemas stay beside the owning module's services and workflow. In a monorepo, activate a shared contract package only when the wire contract crosses package boundaries.
 
-```text
-resolveNewsCandidateStep
-  validate internal step input with BriefStepInputSchema
-  ResolveNewsCandidateController.execute(input, runActor)
-    ResolveNewsCandidateUseCase.execute(typedInput)
-      NewsNormalizationService.normalize(rawItem)
-        deterministic mapping → NewsCandidateSchema validation
-        OR ModelGateway.generateStructured(prompt, NewsCandidateSchema)
-          provider output → NewsCandidateSchema validation
-          accepted candidate OR rejected-output result
-      NewsIdentityService.findExact(...)
-        repository lookup on the exact source key
-      NewsEmbeddingService.embed(validatedCandidate)
-        ModelGateway.embed(...) → validate EmbeddingResult
-      NewsIdentityService.findSimilar(candidate, vector, scope)
-        application duplicate policy + repository lookup
-      NewsCatalogService.accept(candidate, vector, scope)
-        repository maps to a row; database enforces exact-key uniqueness
-```
-
-A candidate can have a valid title and URL yet describe invented news. A scope id can be well formed yet belong to another user. A vector can have the correct dimensions yet use an incompatible model. Zod guards the value's structure; application rules and trusted evidence decide whether it may proceed. Do not reparse identical trusted values at every internal method call, and do not make a schema refinement perform the database duplicate check.
+A candidate can have a valid title and URL yet describe invented news. A scope id can be well formed yet belong to another user. A vector can have the correct dimensions yet use an incompatible model. `Schema` guards the value's structure; application rules and trusted evidence decide whether it may proceed. Do not re-decode identical trusted values at every internal call, and do not make a schema check perform the database duplicate check.
 
 ## Three different duplicate decisions
 
@@ -256,11 +269,11 @@ An all-duplicate run completes with an explicit empty/no-new-opportunities resul
 
 ## Architectural changes versus the inspected source
 
-- Move business orchestration out of `persistAndEmailTool` into application use cases and services; inject narrow dependencies at composition.
+- Move business orchestration out of `persistAndEmailTool` into application use cases and services behind controllers; wire them with layers at the composition root.
 - Authorize the requested recipient/company/audience in the application boundary. An authenticated session alone is not permission to generate another recipient's brief.
-- Validate candidates and await embeddings before accepting new stories, as requested. Check the exact source key first, resolve each candidate as its own retryable step, and use similarity as recorded evidence until a threshold is calibrated.
-- Run every step as an execution identity acting for the recorded initiator and re-authorize on each business step.
-- Use one shared model gateway port; keep module-specific prompts and schemas with the services that understand them.
+- Validate candidates and await embeddings before accepting new stories, as requested. Check the exact source key first, resolve each candidate as its own retryable activity, and use similarity as recorded evidence until a threshold is calibrated.
+- Run every activity as an execution identity acting for the recorded initiator and re-authorize on each business operation.
+- Use the `LanguageModel` and `EmbeddingModel` services as the one model gateway; keep module-specific prompts and schemas with the services that understand them.
 - Use explicit run state, scope, durable dispatch, repeat-safe stage outputs, and atomic final publication.
 - Separate optional email delivery from publishing the brief. Preserve `disableEmail` behavior rather than enabling delivery during a structural change.
 - Handle zero new interviews explicitly. The inspected persistence tool indexes `createdInterviews[0]` even when every opportunity was skipped.
@@ -277,6 +290,6 @@ An all-duplicate run completes with an explicit empty/no-new-opportunities resul
 8. Zero results and all duplicates have explicit outcomes and do not assume an invitation exists. Every candidate has a terminal disposition.
 9. Email failure remains visible and retryable without rolling back the published brief.
 10. One candidate's embedding failure retries that candidate only; the search and other candidates are not repeated.
-11. Access revoked after start stops the run at its next business step with an `accessRevoked` outcome and no publication.
+11. Access revoked after start stops the run at its next business activity with an `accessRevoked` outcome and no publication.
 
 These are acceptance criteria, not executed tests. This capture adds documentation and a visualization only.

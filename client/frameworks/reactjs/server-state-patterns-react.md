@@ -56,7 +56,7 @@ Component:
 
 ```ts
 const updateMut = useMutProfileUpdate();
-await updateMut.mutateAsync(toUpdateProfileInput(data));
+await updateMut.mutateAsync(toUpdateProfilePayload(data));
 router.push(appRoutes.dashboard);
 ```
 
@@ -83,7 +83,7 @@ const updateMut = useMutProfileUpdate();
 const profileSync = useModProfileSync();
 
 const onSubmit = async (data: ProfileFormShape) => {
-  await updateMut.mutateAsync(toUpdateProfileInput(data));
+  await updateMut.mutateAsync(toUpdateProfilePayload(data));
   await profileSync.invalidateAfterUpdate();
   router.push(appRoutes.dashboard);
 };
@@ -118,7 +118,7 @@ export function useModDashboardSync() {
 const dashboardSync = useModDashboardSync();
 
 const onSubmit = async (data: ProfileFormShape) => {
-  await updateMut.mutateAsync(toUpdateProfileInput(data));
+  await updateMut.mutateAsync(toUpdateProfilePayload(data));
   await dashboardSync.invalidateSummary();
   router.push(appRoutes.dashboard);
 };
@@ -160,13 +160,13 @@ const onSubmit = async (data: ProfileFormShape) => {
 ## Guardrails
 
 - Keep query/mutation units SRP (`useQuery*`, `useMut*`).
-- Query hooks depend on `I<Feature>Api` contracts, not transport clients.
+- Query hooks depend on the `<Feature>Api` type, not transport clients, and import no `effect` module.
 - Batch invalidation with `Promise.all` when multiple keys are required.
 - For edit/update forms, keep query-data -> form reset logic in a dedicated sync hook (single responsibility).
-- Use deterministic key scopes (`src/common/query-keys/*` for non-tRPC) inside hooks/cache-sync modules, not TSX.
-- Normalize errors to `AppError` before presentation logic branches.
+- Use deterministic key scopes (`src/common/query-keys/*`) inside hooks/cache-sync modules, not TSX.
+- Errors reaching hooks are already `AppError`; branch on `_tag` or `kind` and do not re-normalize.
 - Keep transport checks out of presentation components.
-- Do not re-log transport failures already owned by `clientApi`/`featureApi`.
+- Do not re-log API failures already owned by the API runner.
 - Emit typed completion analytics only after mutation success; analytics delivery remains non-blocking.
 - Resolve feature APIs and telemetry ports from composition-root-owned factories, never hidden feature singletons or a runtime service locator.
 
@@ -174,15 +174,15 @@ const onSubmit = async (data: ProfileFormShape) => {
 
 ### Query/Mutation Hook Tests
 
-- mock `I<Feature>Api` (or factory return) as the data source
+- replace the feature API (a fake of the `<Feature>Api` type) as the data source
 - assert query key usage, invalidation behavior, and status transitions
 - use a `ProductAnalytics` spy for success-only event behavior
-- avoid mocking transport providers directly (`fetch`, `axios`, `trpc` client internals)
+- avoid mocking transport directly (`fetch`, the generated client, the Effect runtime)
 
 ### Feature API Tests
 
-- unit test `class <Feature>Api` with mocked `clientApi`, `toAppError`, and logger when used
-- assert shared response-contract parsing, DTO-to-feature-model mapping, and error normalization handoff
+- unit test `make<Feature>Api` over a stubbed `fetch` beneath the real `ApiClient` layer
+- assert contract decoding, contract-to-feature-model mapping, and `AppError` classification
 
 ### Domain/Helper Tests
 
@@ -202,5 +202,4 @@ const onSubmit = async (data: ProfileFormShape) => {
 
 - Forms: `./forms-react-hook-form.md`
 - Composition: `./composition-react.md`
-- Next.js tRPC: `./metaframeworks/nextjs/trpc.md`
-- Next.js ky: `./metaframeworks/nextjs/ky-fetch.md`
+- Next.js API client: `./metaframeworks/nextjs/api-client.md`

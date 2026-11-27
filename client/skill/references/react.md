@@ -52,6 +52,8 @@ Prefer hook-owned invalidation for reusable behavior. For route-specific `submit
 
 Do not add a workflow hook merely to emit telemetry. Introduce it when the UX has meaningful coordinated steps.
 
+Prefer `select` for UI shaping (calling pure `domain.ts`/`helpers.ts` functions) and `enabled` for dependent queries. Component-specific `useEffect` for DOM wiring, focus, or local UI behavior may stay in its component. Hooks reach feature APIs through `api.runtime.ts`; `QueryClientProvider` is the only data provider.
+
 ## Configuration
 
 React consumes configuration but does not define how environment values are loaded. Detect the installed build tool/metaframework and retrieve its current primary documentation.
@@ -62,28 +64,31 @@ The schema is authoritative. `.env.example` is a checked projection of build-env
 
 ## Forms
 
-Use Zod, react-hook-form, its Zod resolver, and shared StandardForm primitives when present.
+Use Effect `Schema`, react-hook-form, one shared `schemaResolver` wrapper over the resolver package's Standard Schema bridge, and shared StandardForm primitives when present.
 
-- Define form schemas in `features/<feature>/schemas.ts` by composing the shared input contract.
-- Map form values through the shared input schema before calling the mutation.
+- Define form schemas in `features/<feature>/schemas.ts` by composing the contract's payload schema fields; the form may be stricter than the contract, never looser. The contracts slice owns the composition rules.
+- Build the resolver once at module scope beside the schema and export it (`export const profileFormResolver = schemaResolver(ProfileFormSchema)`); memoize one inside a component only when the schema depends on props or state.
+- Field values are the schema's encoded side; the submit handler receives the decoded type, so type the form as `useForm<Values, unknown, Shape>`. Build the contract payload explicitly from named fields before calling the mutation. Default to `onSubmit` validation.
 - Keep UI-only fields out of business payloads.
 - Subscribe to every form state needed by rendering during render, using the installed form library's supported mechanism.
 - Await mutation completion in submit handlers through the installed query/mutation integration.
 - Disable submit during submission; gate clean forms only where avoiding a no-op edit is intentional.
-- Never reset on failure. Reset after success only when the workflow requires it.
-- When external query data supplies defaults, isolate query-result-to-form-reset synchronization in a focused hook.
-- Map `AppError.kind === "validation"` to fields/root; show other safe messages through the toast/error facade.
-- Never cast a caught `unknown` value to `AppError`. Normalize it through the error facade/adapter (which returns an existing `AppError` unchanged) or use a helper that returns a typed result.
+- Never reset on failure. Edit/update forms never reset to empty defaults on success: await invalidation of the active query, then let a focused sync hook reset from the refreshed query data. Choose one hydration strategy per form (that reset hook, or the form library's reactive values option).
+- When a form needs async record data and async options, mount a keyed child form only once both are ready, with resolved defaults, instead of an effect-driven reset.
+- A two-step create-plus-upload can partially succeed; make that explicit in UX, or expose one server-owned workflow endpoint when it must be atomic.
+- Reusable completion analytics belong to the mutation hook; form validation failures are not operational errors, and forms never re-report transport failures the runner already logged.
+- Field messages come from the form schema. Map a declared error's `_tag` to its field or the form root when a business rule is tied to a field; show other safe messages through the toast/error facade.
+- Mutation and query errors are already `AppError` because it is registered once as the server-state library's default error type (a module augmentation in `src/common/errors/`). For errors thrown by local callbacks that did not come through a feature API, use the facade's `fromUnknown`, which returns an existing `AppError` unchanged and wraps anything else as `unexpected`.
 
 Presentation field components use form context; the business form owns form construction, submit orchestration, mutation, and navigation.
 
 ## Error and Toast Handling
 
-React consumes normalized `AppError` through an error facade. Provider-specific checks remain in adapters. Direct-provider compatibility hooks must project an app-facing result instead of spreading a raw query/mutation object whose `error` leaks the provider type.
+React consumes normalized `AppError` through an error facade (`message`, `retryable` for `kind === "network"`, `applyToForm(error, setError, tagToField)`, `fromUnknown`) and branches on `_tag` or `kind`. React code never calls `toAppError`, inspects a failure cause, or checks `instanceof` on an Effect or HTTP error; the one allowed `instanceof` narrows `error.cause` to a declared contract error class to read a typed field. Non-API adapters construct `AppError` at their own boundary, and provider-specific checks remain there. Never put async error objects into context to share them.
 
-Keep toast vendors behind a small `ToastFacade`. Helpers such as `useCatchErrorToast` may wrap an async operation and return a typed `{ ok, data | error }` result, but success notification occurs only after the entire callback resolves.
+Keep toast vendors behind a small `ToastFacade`. Helpers such as `useCatchErrorToast` may wrap an async operation and return a plain `{ ok: true, data }` or `{ ok: false, _tag, message }` result (the shape a server action returns for a declared failure), but success notification occurs only after the entire callback resolves.
 
-The framework error boundary owns unhandled render/runtime exceptions. Do not blanket-report handled server-state cache errors already owned by client or feature API boundaries.
+The framework error boundary owns unhandled render/runtime exceptions. Do not blanket-report handled server-state cache errors already owned by the API runner. A global handler may start the session-expired flow on `Unauthorized`; other UI reactions stay local.
 
 ## UI and State
 
@@ -99,7 +104,7 @@ For realtime, subscribe in an effect, return teardown, use a stable feature real
 - Providers coordinate infrastructure but do not fetch server entities.
 - Query and mutation definitions stay in feature hooks.
 - Business components own workflow; presentation components render only.
-- Forms compose shared contracts and send mapped inputs.
+- Forms compose contract payload schemas and send explicitly built payloads.
 - Cache keys and direct cache-client calls stay outside TSX.
 - Raw provider errors, SDKs, and runtime containers do not enter components.
 - React providers expose focused configured ports; they do not expose complete environment/configuration surfaces.
@@ -111,13 +116,14 @@ For realtime, subscribe in an effect, return teardown, use a stable feature real
 - [React documentation](https://react.dev/)
 - [T3 Env Core](https://env.t3.gg/docs/core)
 - [React Hook Form documentation](https://react-hook-form.com/docs)
-- [Zod documentation](https://zod.dev/)
+- [Effect documentation](https://effect.website/docs)
+- [React Hook Form resolvers](https://github.com/react-hook-form/resolvers#readme)
 - [TanStack Query React documentation](https://tanstack.com/query/latest/docs/framework/react/overview)
 - [shadcn/ui documentation](https://ui.shadcn.com/docs)
 - [Radix Primitives documentation](https://www.radix-ui.com/primitives/docs/overview/introduction)
 - [Class Variance Authority documentation](https://cva.style/docs)
 
-React Hook Form is the documented form-state specialization, Zod owns executable validation, and TanStack Query owns asynchronous server state. Shadcn/ui is the required UI foundation under the component convention. Follow its configured primitive base and existing variant mechanism; resolve exact components, hooks, state properties, and mutation methods from installed-version documentation.
+React Hook Form is the documented form-state specialization, Effect `Schema` owns executable validation (resolve its exact APIs from the installed version's bundled `AGENTS.md` and type declarations), and TanStack Query owns asynchronous server state. Shadcn/ui is the required UI foundation under the component convention. Follow its configured primitive base and existing variant mechanism; resolve exact components, hooks, state properties, and mutation methods from installed-version documentation.
 
 ## Derivation Sources
 

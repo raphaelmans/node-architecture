@@ -10,9 +10,10 @@ Query key conventions live in `client/core/query-keys.md`.
 - Keep cache rules (query keys, invalidation, optimistic updates) in one dedicated layer.
 - Components do not inline cache logic.
 - Keep query/mutation units single-responsibility.
-- Query adapters depend on `I<Feature>Api` contracts, not transport clients.
-- Preserve error normalization boundaries (`unknown -> AppError`) before UI handling.
-- Do not re-log transport/contract failures already owned by `clientApi`/`featureApi`.
+- Query adapters depend on the `<Feature>Api` type, not transport clients, and import no `effect` module.
+- Every query and mutation error is an `AppError`, normalized once by the API runner. Register it as TanStack Query's `defaultError`.
+- Forward the query `signal` to the feature API function so cancellation interrupts the request.
+- Do not re-log API failures already owned by the API runner.
 - Use typed `ProductAnalytics` only when the mutation/workflow owns the product occurrence.
 
 ## Query Lifecycle Patterns
@@ -183,7 +184,7 @@ const [page, setPage] = useQueryState("page", parseAsInteger.withDefault(1));
 
 const query = useQuery({
   queryKey: itemQueryKeys.list({ page, limit: 25 }),
-  queryFn: () => api.queryItemsList({ page, limit: 25 }),
+  queryFn: ({ signal }) => api.queryItemsList({ page, limit: 25 }, signal),
   placeholderData: keepPreviousData,
 });
 ```
@@ -195,7 +196,7 @@ For infinite lists, use `useInfiniteQuery`:
 ```typescript
 const query = useInfiniteQuery({
   queryKey: itemQueryKeys.infinite(filters),
-  queryFn: ({ pageParam }) => api.queryItemsList({ cursor: pageParam, limit: 25 }),
+  queryFn: ({ pageParam, signal }) => api.queryItemsList({ cursor: pageParam, limit: 25 }, signal),
   getNextPageParam: (lastPage) => lastPage.nextCursor,
   initialPageParam: undefined,
 });
@@ -217,7 +218,7 @@ const debouncedSearch = useDebounce(search, 300);
 
 const query = useQuery({
   queryKey: itemQueryKeys.search({ q: debouncedSearch }),
-  queryFn: () => api.queryItemsSearch({ q: debouncedSearch }),
+  queryFn: ({ signal }) => api.queryItemsSearch({ q: debouncedSearch }, signal),
   enabled: debouncedSearch.length >= 2,
 });
 ```
@@ -246,7 +247,7 @@ const filters = useMemo(
 
 const query = useQuery({
   queryKey: itemQueryKeys.list(filters),
-  queryFn: () => api.queryItemsList(filters),
+  queryFn: ({ signal }) => api.queryItemsList(filters, signal),
 });
 ```
 
@@ -258,6 +259,10 @@ Rules:
 - Keep the filter object serializable and include every result-changing value. TanStack Query hashes equivalent object keys deterministically; memoize only when another referential consumer benefits.
 - Debounce text inputs, not select/toggle filters
 
+## Effect Atoms
+
+Effect's own reactive server-state layer (`effect/reactivity` with `@effect/atom-react`) is not used; server state stays in TanStack Query. The reasons are recorded in [ADR 0010](../../docs/adr/0010-adopt-effect-as-the-application-runtime.md#considered-options). Do not mix the two for the same data.
+
 ## Implementation Notes
 
 Framework-specific examples and API signatures live in:
@@ -267,8 +272,8 @@ Framework-specific examples and API signatures live in:
 
 Testing split:
 
-- `api.ts` class tests mock the injected `IClientApi`, `toAppError`, and logger when used
-- `hooks.ts` tests mock `I<Feature>Api`
+- `api.ts` tests stub `fetch` beneath the real `ApiClient` layer
+- `hooks.ts` tests replace the feature API
 
 Related docs:
 

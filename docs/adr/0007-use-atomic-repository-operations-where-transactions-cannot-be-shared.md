@@ -8,7 +8,7 @@ A shared transaction context works only when the selected driver can hold one re
 
 ## Consequences
 
-- The same repository contract may be fulfilled by a Drizzle implementation using an internal transaction; both preserve application records, rollback, and retry outcomes.
+- The same repository contract may be fulfilled by a SQL implementation using an internal transaction (Effect SQL on the `effect` branch, per [ADR 0010](0010-adopt-effect-as-the-application-runtime.md)); both preserve application records, rollback, and retry outcomes.
 - Some business preconditions live in database functions, so they need real-database tests and a migration owner.
 - A directly reachable database function is a public entrypoint and must enforce its full contract or be restricted to the intended caller.
 - External effects such as email or storage never participate in the atomic operation.

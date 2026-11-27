@@ -13,3 +13,4 @@ Decisions that are hard to reverse, surprising without context, and the result o
 | [0007](0007-use-atomic-repository-operations-where-transactions-cannot-be-shared.md) | Atomic repository operations where a transaction cannot be shared |
 | [0008](0008-keep-workflow-state-in-application-records.md) | Workflow state lives in application records, not the workflow engine |
 | [0009](0009-route-ai-adapters-through-controllers.md) | Agent tools and workflow business steps enter through controllers, even for internal operations |
+| [0010](0010-adopt-effect-as-the-application-runtime.md) | On the `effect` branch, Effect is the application runtime and contract substrate |

@@ -19,7 +19,7 @@ This documentation emphasizes:
 - Feature-based organization
 - A strict client dependency stack: `components -> query adapter -> featureApi -> clientApi` for calls, with typed results returning in the opposite direction
 - Clear separation of business and presentation logic
-- One shared Zod wire contract across client and server
+- One shared `HttpApi` contract (Effect `Schema`) across client and server; the client is generated from it
 - Typed validation and normalized error handling
 - Structured operational logging plus separate typed product analytics
 
@@ -29,9 +29,9 @@ This documentation emphasizes:
 | ------- | ---------- |
 | Framework | Next.js (App Router) |
 | React | React |
-| API Layer | tRPC or route-handler HTTP adapters |
+| API Layer | `HttpApiClient` generated from the shared `HttpApi` definition (Effect 4.x) |
 | Server State | TanStack Query |
-| Validation | Zod |
+| Validation | Effect `Schema` |
 | Forms | react-hook-form |
 | URL State | nuqs |
 | Client State | Zustand |
@@ -64,7 +64,7 @@ This documentation emphasizes:
 | [Composition Root](./core/composition-root.md) | Factories, dependency injection, runtime lifetimes |
 | [Configuration Boundaries](./core/configuration.md) | Browser build/runtime surfaces, schema authority, and injection |
 | [Client API Architecture](./core/client-api-architecture.md) | `components -> query adapter -> featureApi -> clientApi` call flow |
-| [Zod Validation](./core/validation-zod.md) | Schema boundaries + normalization |
+| [Schema Validation](./core/validation-schema.md) | Effect Schema boundaries + normalization |
 | [Domain Logic](./core/domain-logic.md) | Shared vs client-only transformations |
 | [Server State](./core/server-state-tanstack-query.md) | TanStack Query core patterns |
 | [Query Keys](./core/query-keys.md) | Query key conventions |
@@ -111,7 +111,7 @@ This documentation emphasizes:
 | --------- | ----------- |
 | Feature-based | Co-locate components, hooks, schemas by feature |
 | Business/presentation split | Business components own data/forms; presentation components render |
-| Type-safe data flow | Shared Zod contracts + typed APIs + TanStack Query to components |
+| Type-safe data flow | Shared `HttpApi` contract + generated client + TanStack Query to components |
 | URL as state | Prefer URL-state adapters where route state matters |
 | Standardized forms | Shared form primitives for consistency |
 | Separate telemetry ports | `AppLogger` for diagnostics; `ProductAnalytics` for behavior |
@@ -121,7 +121,7 @@ This documentation emphasizes:
 
 - [ ] Create the feature in the selected client application's feature boundary (`src/features/<feature>/` in the single-project mapping)
 - [ ] Define public input/response schemas once in the resolved shared-contract boundary (`src/lib/modules/<module>/shared/contracts/` in one project or a contract package when cross-package)
-- [ ] Define `api.ts` with `I<Feature>Api`, `<Feature>Api`, and `create<Feature>Api`
+- [ ] Define `api.ts` with `make<Feature>Api(run)` and the `<Feature>Api` type
 - [ ] Define client-only form/UI schemas in `schemas.ts` by composing shared inputs
 - [ ] Keep transport and cache ownership out of presentation components
 - [ ] Add tests in `src/__tests__/features/<feature>/`

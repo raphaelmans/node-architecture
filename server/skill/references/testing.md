@@ -1,95 +1,95 @@
 # Testing Slice
 
-Use this slice for server test placement, behavioral tests by layer, test doubles, real database/provider boundaries, webhook fixtures and simulators, transaction tests, and tRPC/OpenAPI parity.
+Use this slice for server test placement, behavioral tests by layer, test layers and doubles, in-memory transport tests, real database/provider boundaries, webhook fixtures and simulators, and transaction tests.
 
-In a monorepo, each contract, capability, domain, and adapter package owns tests for its public boundary. Deployable apps test composition and transports rather than duplicating package validation matrices.
+In a monorepo, each contract, capability, and adapter package owns tests for its public boundary. Deployable apps test composition and transport rather than duplicating package validation matrices.
 
 ## Mirror the Source Tree
 
-Keep tests under a mirrored `src/__tests__/` tree:
+Keep tests under a mirrored test tree relative to the selected app or package; do not colocate them with source. Test public methods, not private helpers. New or changed behavior starts with one failing test at the owning layer; a bug fix starts with a failing regression test or fixture.
 
-```text
-src/lib/modules/user/controllers/create-user.controller.ts
-src/lib/modules/user/use-cases/create-user.use-case.ts
-src/lib/modules/user/repositories/user.repository.ts
+## What Effect Changes
 
-src/__tests__/lib/modules/user/controllers/create-user.controller.test.ts
-src/__tests__/lib/modules/user/use-cases/create-user.use-case.test.ts
-src/__tests__/lib/modules/user/repositories/user.repository.test.ts
-```
+- A service's type is its port, so a test provides another layer for the same key. There are no interface-plus-class pairs to mock and no harness factory; a test's dependency graph is a layer expression and a missing dependency is a compile error.
+- Tests run as effects through the Effect test integration for the test runner, with a controllable clock. Time does not pass unless the test advances it. Do not run effects manually inside a test.
+- There is one contract and one transport definition, so there are no parity suites.
 
-Use Arrange, Act, Assert; one observable behavior per test; and deterministic doubles. Test public boundaries, not private methods.
+Resolve the test integration, test-layer helpers, in-memory API client, and clock APIs from the installed versions.
 
 ## Test by Layer
 
-- Contract: representative valid/invalid wire values and serialization; own the full schema matrix once.
-- Framework adapter: real framework request/response integration with a stub controller; assert extraction, validation normalization, authentication/coarse-gate/rate-limit behavior, status/envelope, and one controller call.
-- Controller: stub one service/use case; assert input/actor mapping, null-to-domain-error policy, and public response mapping.
-- Use case: fake/stub ports; assert orchestration, transaction boundary, outbox/post-commit ordering, compensation, logs, and analytics ownership.
-- Service: fake repositories/providers; assert domain policy, ownership/tenant/operation-specific capability authorization, and self-contained reads/writes.
-- Repository: real test database when SQL, constraints, transaction visibility, upserts, or concurrency matter.
-- Runtime adapter: assert provider mapping, redaction, retry/failure policy, and translated error causes without live network access.
+| Layer | Assert | Provide |
+| --- | --- | --- |
+| Contract | representative valid/invalid payloads; server-only fields absent from wire variants; round-trip encoding | nothing; table-driven decoding |
+| Transport handler | undecodable input is rejected with the bad-request problem; declared errors yield their tag and status; a defect yields an empty server error; gates admit and reject | real handlers and gate layers, in-memory services below, the generated client wired in memory |
+| Controller | capability authorization per actor; command mapping; exactly the contract's errors | controller layer, test layers for its service/use case, an explicit actor |
+| Use case | orchestration outcome; what is inside versus after the transaction; outbox intent | use-case layer, service test layers, a pass-through SQL client |
+| Service | domain rules, absence and conflict behavior | service layer, in-memory repository layers |
+| Repository | scoping filters; optional result on absence; constraint translation; rollback and savepoints | a real database of the production engine |
+| Configuration | valid, missing, malformed, defaulted, and mode cases | a test configuration provider |
+| Analytics and logging | typed event recorded; a failing destination does not fail the operation | recording layers |
 
-Do not repeat a contract's entire validation matrix in every adapter. Prove that each adapter invokes the contract and maps failure correctly.
-
-For Hono, include a type-checked adapter test for the shared error-status
-mapping and its 500 fallback. For OAuth callbacks, cover a backslash-normalized
-external `next` value, an ordinary safe relative path, a missing code, and a
-rejected/expired code; every failure redirect must remain on the configured
-application origin.
+A wire contract is tested once, at its owner. Keep domain assertions out of transport tests. For at least one declared error and one defect per API, also assert the raw wire format by calling the web handler directly: the typed client proves the contract, the raw call proves nothing internal leaks.
 
 ## Test Doubles
 
-- Fake: working in-memory port; preferred for services/use cases.
-- Stub: fixed success/failure response.
-- Spy: records calls when count/arguments are behavior.
-- Mock: strict interaction expectation only when ordering is essential.
-- Simulator: controlled provider-like system for integration/contract scenarios.
+Prefer, in order:
 
-Never mock pure functions, Zod schemas, or standard-library behavior. Do not make unit tests call live databases, Supabase, queues, webhook providers, analytics, or logging vendors.
+- Fake: a working in-memory layer kept beside the port and shared by all tests.
+- Stub: a layer returning fixed results.
+- Partial mock: a layer implementing only the methods a test expects; calling another one fails, which doubles as a not-called assertion.
+- Recorder: a layer that stores calls or events for inspection.
+- Simulator: a separate process emitting real provider-like callbacks, for end-to-end scenarios.
+
+Avoid call-count and call-order assertions unless ordering is the behavior. Never double pure functions, schemas, or the constraint under test, and never replace a layer with ad hoc mock objects. Unit-level tests never reach live databases, queues, providers, analytics, or logging vendors.
+
+Share one built layer across a block when state may be shared; provide it per test when tests must not share state. Assert on the error channel by flipping it and on defects through the exit. In transport tests, gate layers are merged into the handler graph because routes resolve them when built; cover unauthenticated and wrong-credential cases with a different client-side credential layer. When the OpenAPI artifact is committed, a snapshot test guards it.
 
 ## Transactions and Concurrency
 
-For Better Auth integration, load [its verification boundary](runtimes/better-auth.md): real native handler/protocol tests complement application controller tests. Cover cookies, origins, session mapping, direct plugin policy enforcement, migration compatibility, and cross-boundary failure/recovery; native auth responses are not expected to match the business envelope.
+- Service and use-case tests assert behavior, not atomicity; give a use case a SQL client whose transaction simply runs the effect.
+- Atomicity, constraints, row-level policy, and query semantics are proven only against the real database engine with production migrations applied, isolated per test. Fail after the first write and assert nothing remains; fail in a nested transaction and assert only its savepoint rolled back.
+- For a Supabase atomic function or row-level policy, call the real API through the real user and privileged paths; a faked SDK proves nothing about grants, rollback, replay, or concurrency.
+- When two implementations of one port ship, run the same behavioral suite against both.
+- Application code reads time through Effect's clock or date-time service, never the platform clock, so the test clock controls it. Use the live variant only for tests that need real time or I/O.
 
-Where shared transactions are supported, unit-test ownership with a fake `TransactionManager` that supplies an opaque context. For atomic operation ports, test application outcomes without assuming a callback API. Use a real database for rollback, exact constraint translation, transaction participation, atomic upsert, and concurrent webhook delivery.
-
-For Supabase database functions, test preconditions, grants/RLS, direct API bypass, rollback, replay, and concurrency through the real selected access paths. Compare operation-contract outcomes across implementations actually shipped. Domain tests own policy definitions; persistence integration tests prove their enforcement. Service fixtures use application records, not provider schema types.
-
-Webhook idempotency requires a concurrency test that delivers the same event simultaneously and proves one business effect. A sequential fake-repository test cannot establish that property.
+For Better Auth or Supabase Auth, real native handler/protocol tests complement gate tests through the in-memory API: missing, expired, and revoked sessions are unauthorized; a provider outage is a server error; simultaneous users never see each other's actor. Native auth responses do not follow the application's error format. Load the selected leaf for its matrix.
 
 ## Webhook Matrix
 
-Cover raw signature verification, base and event-specific schema validation, registry routing, mapping, duplicate delivery, unknown-event acknowledged skip, retryable/permanent failures, safe logging, and the standard envelope.
+- Schema: golden and minimal fixtures decode with the route's own schema; invalid fixtures fail; undeclared vendor fields are ignored.
+- Verifier: sign a fixture with a test secret and verify with the real algorithm, including a stale timestamp.
+- Route, run in memory: unsigned requests are rejected before any decoding; a bad supported payload is a bad request; an unsupported type is acknowledged unprocessed; a defect is a server error.
+- Controller: event-to-command mapping, one use case per event, the explicit machine actor the route provides, tenancy from application data.
+- Use case: a duplicate returns unprocessed; outbox enqueued once; non-retryable outcomes are results, not failures.
+- Repository: two concurrent attempts produce one row, against a real database. A sequential fake cannot establish that.
+- Out-of-order events produce the correct final state.
 
-Store regression fixtures by provider and event type. Keep fixtures minimal, deterministic, sanitized, and labeled with provider/version provenance. A vendor simulator emits realistic callbacks but does not replace schema fixtures or real route tests.
+Store fixtures by provider and event type, captured from real deliveries with personal data and secrets removed. Every bug fix adds the fixture that would have caught it; when a vendor changes a payload, update fixtures first. A vendor simulator builds payloads from the same fixtures, signs them for real, models duplicates, delays, concurrency, and reordering, carries a run tag, is asserted through outcomes, and is never part of the production composition root. Minimum scenarios: happy path, sequential and concurrent duplicates, an unsupported type, a tampered signature, and out-of-order events for one entity. When a vendor changes a payload, decide whether to support both shapes or migrate, and keep old fixtures that must still decode.
 
-## Transport Parity
+## Jobs and Telemetry
 
-An in-process tRPC procedure harness proves procedure behavior only. It does not prove HTTP context creation, raw parsing, observability, headers/cookies, or serialized formatter output; cover those with real HTTP adapter tests and resolve the exact harness API from the installed tRPC version.
-
-When tRPC and OpenAPI coexist, run the same fixtures through both transports and compare payloads, authorization, app error codes, safe details, and side effects. Allow only deliberate transport differences such as HTTP status versus tRPC code.
+- Outbox: the job is enqueued with the expected key and not enqueued when the operation fails; against a real database, the domain write and the job commit or roll back together; two concurrent claims are disjoint; the dispatcher covers success, retry with backoff, a timed-out delivery, exhaustion, non-retryable failure, a wake before the poll interval, and duplicates, driven by the test clock.
+- Logging: assert level and annotations through a recording logger only when a log is itself the requirement; never message text.
+- Analytics: assert the typed event through a recording layer; a failing destination neither fails tracking nor stops other destinations.
 
 ## Review Checklist
 
-- Test paths mirror source paths.
-- Each layer is tested through its public boundary with the next dependency stubbed/faked.
-- Repositories use a real database for database-owned guarantees.
-- Framework adapters have real HTTP/request tests.
-- Redirect tests assert the final parsed origin, not only a path prefix.
-- Webhook concurrency is proven atomically.
-- tRPC procedure tests are not mislabeled as HTTP integration tests.
-- Telemetry assertions target stable app-facing fields and ownership.
+- Each layer is tested through its real layer with test layers for the boundary below.
+- The transport is tested in memory through the generated client, plus a raw wire assertion for a declared error and a defect.
+- Repositories and atomic operations use a real database of the production engine.
+- Doubles are layers, not ad hoc mock objects.
+- Time is advanced through the test clock, never slept.
+- Webhook verification, idempotency under concurrency, and ordering are proven.
 - No unit test reaches live infrastructure.
 
 ## Official Implementation References
 
-- [tRPC documentation](https://trpc.io/docs)
+- [Effect documentation](https://effect.website)
 - [Vitest guide](https://vitest.dev/guide/)
-- [Hono testing documentation](https://hono.dev/docs/guides/testing)
 
-tRPC's in-process harness, Vitest, and Hono's request utilities are reference implementations for distinct test boundaries. Preserve the distinction between procedure, framework-adapter, and real HTTP behavior while retrieving exact test APIs from installed-version documentation.
+Vitest with Effect's test integration is the reference runner. Retrieve exact test APIs from installed-version documentation and type declarations.
 
 ## Derivation Sources
 
-Derived from the server layer-testing standard, webhook testing suite, transaction testing, OpenAPI parity, and runtime adapter test guidance. Exact paths and fingerprints are maintained outside the portable skill package.
+Derived from the server layer-testing standard, transaction testing, the webhook testing suite, and Better Auth verification guidance. Exact paths and fingerprints are maintained outside the portable skill package.

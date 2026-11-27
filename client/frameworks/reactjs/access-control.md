@@ -4,14 +4,14 @@ Apply [permission-aware client UX](../../core/access-control.md) first. This map
 
 ## Composition
 
-- Keep access reads and membership/role mutations behind the feature API interface, implementation, and factory. SDK calls and provider errors stay in transport/integration adapters.
+- Keep access reads and membership/role mutations behind the feature API (`make<Feature>Api`). SDK calls and provider errors stay in transport/integration adapters.
 - Load access through feature-owned query hooks. A feature coordinator handles loading/error/scope changes and supplies a focused access snapshot to children, optionally through context when several descendants consume it.
 - An access provider distributes already resolved state; it does not fetch bootstrap entities, construct SDK clients, or expose a runtime container. A pure permission predicate may be shared with the server when it is provider-independent, but its client result is never authoritative.
 - Keep guards such as a permission gate render-only. They consume an app-facing permission result and presentation props; they do not infer authorization from a role name or fetch resources themselves.
 
 Use the repository's established hook naming and state/query integration rather than introducing parallel auth-state infrastructure. Do not install Better Auth or a policy engine merely to render a gate. If Better Auth is present, adapt its supported permission behavior behind the feature boundary and obtain server-backed results for dynamic roles and resource-specific rules.
 
-For actual Better Auth adoption, follow [its integration convention](../../../server/runtimes/nodejs/libraries/better-auth/README.md). Compose its native client as the auth transport rather than decoding it with the business API envelope. If using provider-reactive session hooks, project them through focused integration hooks and keep one session-state owner; reconcile application access/data caches when that identity changes.
+For actual Better Auth adoption, follow [its integration convention](../../../server/runtimes/nodejs/libraries/better-auth/README.md). Compose its native client as the auth transport rather than routing it through the generated `HttpApi` client. If using provider-reactive session hooks, project them through focused integration hooks and keep one session-state owner; reconcile application access/data caches when that identity changes.
 
 ## Scope Lifecycle
 

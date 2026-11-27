@@ -4,149 +4,193 @@ Conventions for handling errors across the client architecture.
 
 ## Core Rule: Normalize to `AppError`
 
-UI code must not depend on transport/provider-specific error types (Axios, tRPC, fetch wrappers, etc.).
+UI code must not depend on Effect, HTTP, or provider error types. One function, `toAppError`, converts every failed call into an `AppError` at the Promise boundary. Application code branches on `AppError._tag` and `AppError.kind`.
 
-Instead:
+## What the Generated Client Fails With
 
-- adapters convert `unknown` -> `AppError`
-- application code only branches on `AppError.kind`
+The typed client derived from the `HttpApi` definition fails with a closed, typed set. Verified against Effect 4.1:
+
+| Situation | Failure value |
+| --- | --- |
+| The server returned an error the endpoint (or its middleware) declares | An instance of that error class, for example `UserNotFound`, `Unauthorized`, `RateLimited` |
+| The server rejected an undecodable request (400 problem) | `BadRequestProblem` |
+| The server failed to encode its own response (500 problem) | `InternalServerErrorProblem` |
+| A server defect (500 with no body), or any undeclared status | `HttpClientError` with reason `StatusCodeError` |
+| The request never completed: offline, DNS, CORS, timeout | `HttpClientError` with reason `TransportError` |
+| A success body does not match the contract, or a request value cannot be encoded | `SchemaError` |
+| A bug in client code inside the effect | A defect (no typed failure in the `Cause`) |
+
+Declared errors arrive as `{ "_tag", "message", ...fields }` and are decoded into class instances, so `_tag` is the same stable code the server documents in [Server Error Handling](../../server/core/error-handling.md).
 
 ## App Error Contract (Single Source of Truth)
 
-We use a discriminated union. Preserve only user-safe messages; use generic fallbacks for internal failures.
-
 ```ts
-export interface AppErrorMeta {
-  message: string;
-  status?: number;
-  code?: string;
-  requestId?: string;
-  cause?: unknown;
+// src/common/errors/app-error.ts
+import { Cause, Option } from "effect"
+import type { HttpClientError } from "effect/http"
+
+export type AppErrorKind =
+  | "declared"         // the server's declared domain error; _tag is the server's tag
+  | "invalid_request"  // 400 problem: the client sent something the contract rejects
+  | "network"          // the request did not complete
+  | "contract"         // a body failed to decode or encode against the contract
+  | "unexpected"       // server defect, undeclared status, or client defect
+
+export class AppError extends Error {
+  readonly kind: AppErrorKind
+  readonly _tag: string
+  readonly status: number | undefined
+
+  constructor(options: {
+    kind: AppErrorKind
+    _tag: string
+    message: string
+    status?: number | undefined
+    cause?: unknown
+  }) {
+    super(options.message, { cause: options.cause })
+    this.name = "AppError"
+    this.kind = options.kind
+    this._tag = options._tag
+    this.status = options.status
+  }
 }
 
-export type AppError =
-  | ({ kind: "network" } & AppErrorMeta)
-  | ({
-      kind: "unauthorized" | "forbidden" | "not_found" | "rate_limited";
-    } & AppErrorMeta)
-  | ({
-      kind: "validation";
-      fieldErrors?: Record<string, string>;
-    } & AppErrorMeta)
-  | ({ kind: "contract" } & AppErrorMeta)
-  | ({ kind: "unknown" } & AppErrorMeta);
-```
+const GENERIC = "Something went wrong"
 
-## Adapter Pattern (Required)
+const hasTag = (u: unknown): u is { readonly _tag: string } =>
+  typeof u === "object" && u !== null && "_tag" in u && typeof u._tag === "string"
 
-Adapter signature:
-
-- input: `unknown`
-- output: `AppError`
-
-```ts
-export function toAppError(err: unknown): AppError;
-```
-
-Provider-specific checks live **only** inside adapters.
-
-Feature response parsing uses a small provider-neutral constructor because the owning boundary already knows the failure classification:
-
-```ts
-export function invalidResponseError(cause: unknown): AppError {
-  return {
-    kind: "contract",
-    code: "api.invalid_response",
-    message: "Something went wrong",
-    cause,
-  };
+export const toAppError = (cause: Cause.Cause<unknown>): AppError => {
+  const failure = Cause.findErrorOption(cause)
+  if (Option.isNone(failure) || !hasTag(failure.value)) {
+    return new AppError({ kind: "unexpected", _tag: "Unexpected", message: GENERIC, cause })
+  }
+  const error = failure.value
+  switch (error._tag) {
+    case "HttpClientError": {
+      const reason = (error as HttpClientError.HttpClientError).reason
+      if (reason._tag === "TransportError") {
+        return new AppError({
+          kind: "network",
+          _tag: "NetworkError",
+          message: "Check your connection and try again.",
+          cause: error
+        })
+      }
+      const status = "response" in reason ? reason.response.status : undefined
+      return new AppError({ kind: "unexpected", _tag: "Unexpected", message: GENERIC, status, cause: error })
+    }
+    case "SchemaError":
+      return new AppError({ kind: "contract", _tag: "ContractViolation", message: GENERIC, cause: error })
+    case "BadRequestProblem":
+      return new AppError({
+        kind: "invalid_request",
+        _tag: "InvalidRequest",
+        message: "The request was not valid.",
+        status: 400,
+        cause: error
+      })
+    case "InternalServerErrorProblem":
+      return new AppError({ kind: "unexpected", _tag: "Unexpected", message: GENERIC, status: 500, cause: error })
+    default: {
+      const message = "message" in error && typeof error.message === "string" ? error.message : GENERIC
+      return new AppError({ kind: "declared", _tag: error._tag, message, cause: error })
+    }
+  }
 }
 ```
 
-This is not a second normalization pass: transport/provider failures go through `toAppError`; a response parser directly constructs the known contract error.
+- `_tag` is the branching key. For `kind: "declared"` it is the server's tag. The client-generated tags are `NetworkError`, `InvalidRequest`, `ContractViolation`, and `Unexpected`.
+- `message` is display-safe. Only declared errors carry the server's message; every other kind uses fixed client text.
+- `cause` keeps the original value. For a declared error it is the decoded error class instance, so a caller that needs a typed field narrows with `instanceof`:
 
-Runtime placement (Next.js convention):
+```ts
+if (error.cause instanceof RateLimited) scheduleRetry(error.cause.retryAfterSeconds)
+```
+
+`AppError` has no correlation member. Error bodies carry no request id; correlation is trace context ([Server Observability](../../server/core/observability.md)). Field errors are described under [Validation](#validation).
+
+## Where Normalization Happens
+
+Once per path, by the runner: `RunApi` in the browser ([Client API Architecture](./client-api-architecture.md#2-the-api-runner-the-promise-boundary)), `runServer` in process.
 
 ```text
-src/common/errors/
-  app-error.ts
-  to-app-error.ts
-  adapters/
-    trpc.ts          # tRPC-specific error field extraction
-    ky.ts            # Ky/fetch-specific error extraction
+Effect failure (Cause) -> toAppError -> rejected Promise<AppError> -> TanStack Query error -> UI
+                              |
+                              +-> one AppLogger record, unless kind is "declared"
 ```
 
-### tRPC Error Adapter
+- The runner uses `runPromiseExit` and maps the `Cause`. Plain `runPromise` would reject with the raw failure value (for example a `UserNotFound` or `HttpClientError` instance) and lose defects' classification, so it is not used at this boundary.
+- A cancelled request (query `signal` aborted) is rethrown as an abort, not converted to `AppError`.
+- Feature APIs, hooks, and components never call `toAppError` and never catch-and-rewrap.
+- An in-process call (server render, server action) is a second instance of the same normalization. `runServer` applies the same `toAppError` to the server effect's `Cause`, so both paths reject with one type. `runServer` is defined in [Next.js route handlers](../../server/runtimes/nodejs/frameworks/nextjs/route-handlers.md#server-components).
 
-The `adapters/trpc.ts` adapter extracts tRPC-specific fields from the raw error shape and maps them to a normalized `TrpcErrorMeta`:
+Register `AppError` as TanStack Query's `defaultError` once so every query and mutation error is typed; see [React Error Handling](../frameworks/reactjs/error-handling.md#what-react-code-receives).
 
-```typescript
-// src/common/errors/adapters/trpc.ts
-export interface TrpcErrorMeta {
-  code: string;
-  httpStatus: number;
-  requestId?: string;
-  zodError?: { fieldErrors: Record<string, string[]> };
-}
+## Branching in UI
 
-export function toTrpcErrorMeta(err: unknown): TrpcErrorMeta | null;
+```ts
+const mutation = useMutation({
+  mutationFn: userApi.create,
+  onError: (error) => {
+    if (error._tag === "EmailAlreadyRegistered") {
+      form.setError("email", { message: error.message })
+      return
+    }
+    toast.error(error.message)
+  }
+})
+
+if (query.error?._tag === "UserNotFound") return <NotFound />
 ```
 
-This adapter is used by `toAppError` to extract `code`, `httpStatus`, `requestId`, and `zodError.fieldErrors` from tRPC's error shape before mapping to `AppError.kind`.
+| `_tag` / `kind` | Typical handling |
+| --- | --- |
+| `Unauthorized` | Session-expired flow owned by the auth feature |
+| `Forbidden` | Permission message; do not retry |
+| A module's not-found tag | Not-found state |
+| A module's conflict or business-rule tag | Inline message near the action or field |
+| `RateLimited` | Back off using the declared retry hint |
+| `kind: "network"` | Offline message; retry is allowed |
+| `kind: "invalid_request"`, `"contract"`, `"unexpected"` | Generic message; error boundary for queries that cannot render |
 
-## Error Types
+Branch on a specific `_tag` when the product reacts to that condition. Fall back on `kind` for everything else. Do not string-match messages.
 
-| Error Type | Source | Handling |
-| --- | --- | --- |
-| Input validation | User-correctable request/form input | Field-level messages |
-| Contract violation | Successful response fails decoding/mapping | Generic UI message + boundary-owned diagnostic |
-| API errors | `clientApi` / `featureApi` | Toast or root-level error |
-| Query errors | Query adapter layer | Error UI or retry |
-| Unexpected errors | Runtime exceptions | Framework error boundary |
+## Validation
 
-## Rules
+- Form input is validated before the request with a form schema composed from the contract payload schema ([Schema Validation](./validation-schema.md)). That is where field-level messages come from.
+- The server's 400 problem carries no field detail by default. Reaching it means the client's schema and the contract disagree or the form was bypassed; treat it as `invalid_request` with a generic message.
+- A business rule tied to a field (duplicate email, taken slug) is a declared error. Map its `_tag` to the field in the mutation's `onError`.
+- If the server deliberately returns field issues, it does so as a declared error with an explicit `issues` field; read it from `error.cause`.
 
-- Prefer typed, inspectable errors emitted from `clientApi`.
-- Validation errors should be mapped close to the user’s input.
-- Query adapter owns retry and invalidation policies. Screen/business coordinators may sequence named query/cache-sync operations; presentation components only render states.
-- Preserve safe metadata from transport errors when available: `message`, `code`, `status`, `requestId`.
-- Treat `message` as public-safe text, not raw diagnostics.
-- Treat response-decoding or DTO-mapping failures as `kind: "contract"` with code `api.invalid_response`; keep detailed issues in boundary-owned logs and expose only a generic UI message.
-- Reserve `kind: "validation"` for user-correctable input failures. Only this kind may populate form field errors.
-- For internal/unexpected/server failures (`5xx` / `INTERNAL_*`), render a generic message (for example: `Something went wrong`).
-- Normalize once at the owning adapter boundary, then pass `AppError` through unchanged and branch only on `AppError.kind`.
-- Inject `toAppError` into `featureApi` classes so normalization behavior is testable and consistent.
-- Assign one operational reporting owner: `clientApi` for transport failures, `featureApi` for contract/mapping failures, and the framework error boundary for unhandled exceptions.
-- Do not report the same handled error again from QueryClient defaults, hooks, forms, and components.
+## Retry Policy
 
-## Transport Metadata Pass-Through
+The query adapter owns retry. A sensible default:
 
-When provider-specific errors include useful metadata, adapters should preserve it:
+```ts
+retry: (failureCount, error) => error.kind === "network" && failureCount < 2
+```
 
-- `message`: preserve only user-safe message
-- `code`: preserve machine-readable code when present
-- `status`: preserve HTTP status when present
-- `requestId`: preserve request correlation identifier when present
-
-This keeps UI handling consistent while still allowing support/debugging workflows.
+Never retry `declared`, `invalid_request`, or `contract` errors. Retry `unexpected` only for idempotent reads, if at all. Do not add a second retry layer in `transformClient` for the same failures.
 
 ## Reporting Handoff
 
-Normalization and reporting are separate operations:
+| Failure | Operational owner |
+| --- | --- |
+| `network`, `invalid_request`, `contract`, `unexpected` | The API runner, once |
+| `declared` | Nobody. It is a normal product outcome |
+| Render-time exceptions | The framework error boundary |
 
-```text
-transport error -> ApiClientError -> AppError -> safe UI handling
-                     |
-                     +-> one boundary-owned AppLogger record
-```
+Do not report the same handled error again from QueryClient defaults, hooks, forms, or components. Sentry, when enabled, is an `AppLogger` or error-boundary adapter. Product analytics never receives operational errors.
 
-Sentry, when enabled, is an `AppLogger`/error-boundary adapter. Feature code never imports it directly. Product analytics must not receive operational errors.
+## Non-API Errors
+
+Provider-managed auth SDKs, realtime clients, and storage adapters have their own failure types. Each adapter converts them to `AppError` at its own boundary with a client-owned `_tag`, using the same class. UI code sees one error type regardless of source.
 
 ## Notifications (Toast) Are a Facade Concern
 
-If you show errors via toast notifications, do it through a toast facade so feature code is not tied to a specific toast library.
-
-Runtime placement (Next.js convention):
+Show errors through a toast facade so feature code is not tied to a toast library.
 
 ```text
 src/common/toast/
@@ -160,3 +204,13 @@ Framework-specific wiring:
 
 - React forms: `client/frameworks/reactjs/forms-react-hook-form.md`
 - React error handling facade: `client/frameworks/reactjs/error-handling.md`
+
+## Checklist
+
+- [ ] `toAppError` is called only by the runners (`RunApi`, `runServer`); non-API adapters construct `AppError` directly at their own boundary
+- [ ] UI branches on `_tag` or `kind`, never on messages, status codes, or Effect types
+- [ ] Only `declared` errors display a server-provided message
+- [ ] TanStack Query's `defaultError` is registered as `AppError`
+- [ ] Non-declared failures are reported once per path, by the runner; declared errors are not reported
+- [ ] Retries are limited to `network` (and idempotent reads where chosen)
+- [ ] A test covers each row of the failure table for at least one feature API

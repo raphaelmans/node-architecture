@@ -4,15 +4,76 @@ Use this convention whenever an operation has actor, ownership, membership, or r
 
 ## Enforcement Boundary
 
-Preserve `adapter -> controller -> service/use case -> repository/provider port`.
+Preserve `transport handler -> controller -> service/use case -> repository/provider port`.
 
-- The adapter verifies identity and applies coarse transport gates. The controller maps a plain actor and validated public input to one application operation.
+- Transport gates verify identity and apply coarse admission checks. The controller decides whether this actor may run this operation, or delegates that decision to the service or use case that owns the rule, then calls one application operation.
 - The service owns reusable resource policy; a use case owns policy spanning its workflow. A focused access-policy component may implement shared decisions through an application-owned port. Do not build a universal policy engine for a single ownership check.
 - Resolve the target's actual organization, branch, ownership, and relevant state before deciding. Check all required permissions and invariants, not whichever check happens to succeed first.
 - Deny missing, unknown, revoked, or out-of-scope grants. Distinguish a genuine denial from an unavailable identity/policy store; fail closed without disguising outages as successful anonymous access.
-- Return typed, safe errors. Use a consistent not-found/forbidden policy where resource existence is sensitive, including list and count behavior.
+- Fail with declared public errors (`Forbidden`, or the resource's not-found error). Use a consistent not-found/forbidden policy where resource existence is sensitive, including list and count behavior.
 
-Workers, CLIs, Next.js route handlers/server actions, Express, Hono, and alternate transports must reach the same capability rules. Server rendering must authorize data before serialization. A server-side caller is not inherently privileged.
+Every [entrypoint kind](./controllers.md#entrypoint-kinds) reaches the same capability rules by calling the controller. Server rendering must authorize data before serialization. A server-side caller is not inherently privileged.
+
+## Mapping onto Effect
+
+| Glossary term | Effect form | Where |
+| --- | --- | --- |
+| Transport gate | The admission step of any entrypoint: it verifies the credential and provides `CurrentActor`. For contract endpoints its form is an `HttpApiMiddleware.Service` declared on a group or endpoint | Key in `shared/kernel/gates.ts`; layer in server infrastructure |
+| Actor | `Actor` schema, available as the `CurrentActor` service | `shared/kernel/actor.ts` |
+| Capability authorization | Code in the controller method, or in the service/use case it calls, that fails with a declared error | Module |
+| Shared access decisions | An `AccessPolicy`-style `Context.Service` the module owns, with a real layer and test layers | Module, or a shared access module when several need it |
+
+```typescript
+// shared/kernel/gates.ts
+export class Authentication extends HttpApiMiddleware.Service<Authentication, {
+  provides: CurrentActor
+  requires: never
+}>()("app/http/Authentication", {
+  security: { bearer: HttpApiSecurity.bearer },
+  error: Unauthorized
+}) {}
+
+// shared/infra/auth/session-verifier.ts
+export class SessionVerifier extends Context.Service<SessionVerifier, {
+  verify(headers: Headers): Effect.Effect<Option.Option<Actor>>
+}>()("app/auth/SessionVerifier") {}
+
+// shared/infra/gates/authentication.ts (transport gate: identity only)
+export const AuthenticationLive = Layer.effect(
+  Authentication,
+  Effect.gen(function*() {
+    const sessions = yield* SessionVerifier
+    return Authentication.of({
+      bearer: Effect.fn(function*(httpEffect) {
+        const request = yield* HttpServerRequest.HttpServerRequest
+        const actor = yield* sessions.verify(new Headers(request.headers))
+        if (Option.isNone(actor)) {
+          return yield* new Unauthorized({ message: "Sign in to continue." })
+        }
+        return yield* httpEffect.pipe(
+          Effect.provideService(CurrentActor, actor.value),
+          Effect.annotateLogs({ [APP_ATTRIBUTES.actorId]: actor.value.userId })
+        )
+      })
+    })
+  })
+)
+
+// Capability authorization: resource, scope, and state
+const archive = Effect.fn("ProjectController.archive")(function*(input: { readonly id: ProjectId }) {
+  const actor = yield* CurrentActor
+  const project = yield* projects.getById(input.id)              // resolves the real organization
+  yield* access.require(actor, "project:archive", project.scope) // fails with Forbidden or ProjectNotFound
+  return yield* projects.archive(project)
+})
+```
+
+- Core owns the `Authentication` key, the `SessionVerifier` port, and this one `AuthenticationLive`. The port takes standard web `Headers`, the type identity providers and host frameworks already use. The security entry (bearer, or a cookie API key) is chosen per identity provider and only documents the credential. Verification always goes through `SessionVerifier`, whose layer the provider doc supplies; host code (`requireActor`) uses the same port.
+- `CurrentActor` is a typed requirement. A controller method that needs an actor cannot be run by any caller that has not provided one; this is what makes "invoke it without its usual middleware and verify it remains protected" a compile-time property for identity. Authorization itself still needs tests.
+- A gate never loads domain resources or checks permissions against them. It may reject on coarse facts it already holds, such as "no valid credential".
+- A provider's session object stops at the gate. The gate maps it to `Actor`; nothing inward imports the provider's types.
+- A distinct outage of the identity or policy store is a defect (500), not a `Forbidden` and not anonymous access.
+- Callers without a session construct the actor explicitly ([Controllers](./controllers.md#other-callers)); they do not replay a browser session or use a full-access system identity.
 
 ## Persistence Enforcement
 

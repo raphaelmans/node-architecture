@@ -38,4 +38,6 @@ Consult the installed version's official docs for custom/dynamic roles and serve
 
 ## Verification
 
-Test all role/action pairs; combined roles; empty and unknown grants; organization versus branch scope; owner versus business proprietor; grant-ceiling violations through both assignment and definition changes; concurrent last-owner removal; revocation; and identical decisions through every activated transport and persistence implementation.
+Test all role/action pairs; combined roles; empty and unknown grants; organization versus branch scope; owner versus business proprietor; grant-ceiling violations through both assignment and definition changes; concurrent last-owner removal; revocation; and identical decisions through every caller of the controller and every shipped persistence implementation.
+
+Define the permission catalog as a closed set of `Schema.Literals` so an unknown permission is a type error in code and a decode failure at any boundary where permissions are stored or transmitted.

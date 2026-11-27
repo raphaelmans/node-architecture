@@ -1,86 +1,110 @@
-# Webhook Testing Overview
+# Webhook Testing
 
-> **Purpose**: Provide a practical, tool-agnostic testing strategy for inbound webhooks that keeps our system stable while the vendor is unstable.
+> How to keep an inbound webhook integration correct while the vendor's delivery timing, retries, duplicates, and payload shape are outside our control.
 
-This guide is a specialized extension of the global server testing standard:
+This extends [Server Layer Testing](../../testing-service-layer.md). Tests run with `@effect/vitest`; nothing here needs the vendor's sandbox.
 
-- [Testing Service Layer](../../testing-service-layer.md)
+| Document | Covers |
+| --- | --- |
+| This page | Layers, fixtures, test doubles, vendor changes |
+| [Vendor Simulator](./testing-vendor-simulator.md) | Internal sandbox for full-flow scenarios |
+| [Testing Checklist](./testing-checklist.md) | Sign-off list |
 
----
+## What Must Be Proven
 
-## 1. What We’re Trying to Prove
+- Unverifiable requests are rejected before any decoding.
+- Each supported fixture decodes; malformed ones are rejected.
+- Each event type reaches the right use case with the right command.
+- Duplicate and concurrent deliveries change state once.
+- Status codes follow the [response contract](../README.md#response-contract).
 
-Webhook integrations are high-risk because we don’t control delivery timing, retries, duplicates, or vendor payload drift.
+## Layers
 
-This testing guide aims to ensure:
-
-- We reject invalid or unverifiable webhooks safely
-- We parse and validate payloads deterministically (Zod)
-- We route each `event.type` to the correct handler
-- Handlers act as specialized framework-neutral controllers and delegate to **one use case**
-- Idempotency rules prevent double-processing
-- Responses follow our standard envelope and are safe for vendor retries
-- We can run end-to-end scenarios using a **Vendor Simulator** (internal sandbox)
-
----
-
-## 2. Testing Layers (Fast → Realistic)
-
-Use multiple layers so failures are caught early and cheaply.
-
-| Layer | What it validates | Typical technique |
+| Layer | Asserts | Replace with test layers |
 | --- | --- | --- |
-| Schema tests | Payload shape + invariants | Zod parsing with fixtures |
-| Routing tests | `event.type` → handler resolution | handler registry tests |
-| Handler/controller tests | Provider-event mapping + one use-case invocation | use-case spies/stubs |
-| Use-case tests | Idempotency + transaction behavior | repository/service fakes |
-| Framework-adapter route tests | Signature verification + envelope response | stub verifier + handler, call route directly |
-| Contract/regression tests | “We still accept what we used to accept” | fixture suite + golden payloads |
-| End-to-end (internal) | Full flow under real HTTP | Vendor Simulator callbacks |
+| Schema | Golden and minimal fixtures decode; invalid fixtures fail; undeclared fields are ignored | Nothing |
+| Controller | Event to command mapping; one use case call per event; requires the machine actor the route provides | Use cases (`Layer.mock` or a recording layer) |
+| Use case | Duplicate returns `processed: false`; outbox enqueued once; non-retryable outcomes are results, not failures | Repositories and outbox (in-memory) |
+| Repository | Unique constraint; two concurrent attempts produce one row | Nothing: real database of the production engine |
+| Route | 401 before decoding; 400 on bad body; 200 `processed:false` for unsupported type; 500 on defect | Verifier and controller |
+| End to end | Trigger to callback to final state, including duplicates and delays | [Vendor Simulator](./testing-vendor-simulator.md) |
 
----
+Routing has no separate layer. The event union is the routing table, so the schema and controller tests cover it and the compiler enforces exhaustiveness.
 
-## 3. “No Vendor Dependency” Principle
+## Route Test
 
-All tests in this guide are designed to run without the vendor’s sandbox.
+Run the real route in memory. No port is opened.
 
-We achieve this by:
+```typescript
+import { assert, it } from "@effect/vitest"
+import { Effect, Layer } from "effect"
+import { HttpRouter, HttpServer } from "effect/http"
 
-- Treating vendor payloads as fixtures (golden samples)
-- Using test doubles at the edges (signature verification, external I/O)
-- Using a **Vendor Simulator** as a controlled source of webhook callbacks for full-flow tests
+const TestRoute = StripeWebhookRoute.pipe(
+  Layer.provide(Layer.succeed(StripeVerifier, StripeVerifier.of({
+    verify: ({ signature }) => Effect.succeed(signature === "good")
+  }))),
+  Layer.provide(Layer.succeed(StripeWebhookController, StripeWebhookController.of({
+    handle: () => Effect.succeed({ processed: true })
+  }))),
+  Layer.provide(HttpServer.layerServices)
+)
 
----
+it.effect("rejects an unsigned request before decoding", () =>
+  Effect.gen(function*() {
+    const { handler, dispose } = HttpRouter.toWebHandler(TestRoute)
+    yield* Effect.addFinalizer(() => Effect.promise(() => dispose()))
+    const response = yield* Effect.promise(() =>
+      handler(new Request("http://test/webhooks/stripe", { method: "POST", body: "not even json" }))
+    )
+    assert.strictEqual(response.status, 401)
+  }))
+```
 
-## 4. Document Index
+The same harness posts fixtures to assert `200` bodies, `400` for an invalid supported event, and `500` when the controller layer dies.
 
-- [Testing Test Doubles](./testing-test-doubles.md)
-- [Vendor Simulator](./testing-vendor-simulator.md)
-- [Schema Validation](./testing-schema-validation.md)
-- [Routing + Business Logic](./testing-routing-and-business-logic.md)
-- [Contract + Regression](./testing-contract-and-regression.md)
-- [Testing Checklist](./testing-checklist.md)
+## Fixtures
 
----
+```text
+tests/fixtures/webhooks/<provider>/<event.type>/
+  golden.json                 # representative real payload
+  minimal.json                # smallest payload that must decode
+  invalid-<reason>.json       # intentional failures
+```
 
-## 5. Recommended Starting Point (If You’re New)
+- Every supported event type has a golden fixture. Every bug fix adds the fixture that would have caught it.
+- Capture fixtures from real deliveries and remove personal data and secrets before committing.
+- Keep ids and timestamps only when mapping depends on them. Keep formatting stable so diffs are readable.
+- Schema tests decode fixtures with the same `Schema` the route uses. Do not write a second schema for tests.
 
-1. Add/maintain fixtures for each webhook event type.
-2. Write schema tests that parse the fixtures.
-3. Add routing tests for known/unknown `event.type`.
-4. Write handler tests that:
-   - assert mapping to use case input
-5. Write use-case/repository integration tests that enforce atomic idempotency,
-   including two concurrent attempts against a real test database.
-6. Add a minimal Vendor Simulator scenario for the main “happy path”.
+## Test Doubles
 
----
+A test double is a layer for the same service key. Choose the weakest one that proves the behavior.
 
-## 6. Non-Goals
+| Double | In Effect | Use for |
+| --- | --- | --- |
+| Stub | `Layer.succeed(Service, Service.of({...}))` returning fixed values | Verifier, controller in route tests |
+| Recording fake | A layer that stores calls in a `Ref` exposed through a test service | Asserting the command a controller sent |
+| In-memory fake | A working implementation over a `Map` or `Ref` | Repositories and outbox in use-case tests |
+| Partial mock | `Layer.mock(Service)({ ... })`; calling an unimplemented method raises an unimplemented error | A controller test that should touch one use case |
+| Simulator | A separate process that emits real HTTP callbacks | End-to-end scenarios |
 
-These docs do not attempt to:
+Rules:
 
-- Validate the vendor’s uptime or retry guarantees
-- Replace proper staging environments
-- Mandate a specific test runner (Jest/Vitest/etc.)
-- Redefine global service-layer testing rules (see core testing standard)
+- Never double the schema, the event union, or the idempotency constraint. Those are what the tests exist to exercise.
+- Do not stub the signature algorithm in the verifier's own test; sign a fixture with a test secret and verify it for real, including a stale timestamp.
+- Idempotency under concurrency is proven only against a real database.
+- Control time with `TestClock`, not sleeps.
+
+## Vendor Changes
+
+1. Add a fixture of the new payload.
+2. Decide: support both shapes, or migrate.
+3. Update the schema and the mapping test.
+4. Run the full fixture suite. Old fixtures that must keep working stay in it.
+
+Because schemas declare only used fields, additive vendor changes need no action. A change to a used field fails the fixture suite, not production.
+
+## Non-Goals
+
+These tests do not validate the vendor's uptime or retry guarantees, and do not replace a staging environment with real vendor callbacks before launch.

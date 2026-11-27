@@ -118,22 +118,22 @@ Package names, native primitives, and fallbacks belong in stack specializations.
 
 Use the first trustworthy source:
 
-1. Existing shared runtime-validated wire contract.
-2. Existing typed RPC procedure contract.
-3. Generated or authoritative API specification.
-4. Existing handler/adapter request and response schema.
-5. User-provided fields and endpoint behavior.
+1. The shared `HttpApi` definition (Effect `Schema`) for the operation.
+2. A generated or authoritative API specification for an API the application does not own.
+3. An existing handler's request and response schema.
+4. User-provided fields and endpoint behavior.
 
-Reuse compatible partial pieces, but ask for missing behavior. Never infer a public response from persistence models or UI labels. Create one shared wire contract only when no canonical contract exists and enough information is known; client-side form or view validation composes it rather than copying it.
+Reuse compatible partial pieces, but ask for missing behavior. Never infer a public response from persistence models or UI labels. Add the endpoint to the shared `HttpApi` definition only when no canonical contract exists and enough information is known; that is a server-contract change and follows the [server scaffolding contract](../../server/core/scaffolding.md). Client-side form or view validation composes the contract's payload schema rather than copying it. Do not introduce a second schema library or a hand-written transport beside the generated client.
 
 ## Foundation Roles
 
 Create only missing roles:
 
 ```text
-application errors       normalize unknown/provider failures once
+application errors       AppError + toAppError (Cause -> AppError)
 operational logging      stable application-facing port
-client transport         application-facing request/response port
+client transport         ApiClient service generated from the shared HttpApi
+API runner               one ManagedRuntime + RunApi Promise boundary
 composition root         construct and own application-scoped dependencies
 configuration boundary   only for declared build/runtime configuration surfaces
 product analytics        only when an activated concern requires it
@@ -150,11 +150,11 @@ For a server-backed operation, preserve this abstract flow:
 view or interaction adapter
   -> server-state/query adapter        # when activated
     -> feature API
-      -> client transport
+      -> API runner -> generated client
         -> network
 ```
 
-Use the actual feature and operation names. Parse untrusted responses at the feature API boundary, normalize provider failures once, and keep cache/synchronization mechanics out of presentation code.
+Use the actual feature and operation names. The generated client decodes responses with the contract; the API runner normalizes failures once; keep `effect` imports out of query adapters and components, and keep cache/synchronization mechanics out of presentation code.
 
 Choose the smallest orchestration owner:
 

@@ -1,6 +1,6 @@
 # Server Scaffolding Slice
 
-Use this slice when the user invokes `$server scaffold`, asks to bootstrap missing server foundations, or requests one repository-aware public capability for a `<module>/<operation>`. It applies to listed and unlisted languages, runtimes, and frameworks. Load the relevant architecture slices and derive stack-specific execution from repository evidence and current primary sources.
+Use this slice when the user invokes `$server scaffold`, asks to bootstrap missing server foundations, or requests one repository-aware public capability for a `<module>/<operation>`. The safety, evidence, and idempotency guarantees are general; the roles it creates are Effect artifacts: schema contracts in one HTTP API definition, services with layers, and layer composition. Load the relevant architecture slices and derive execution from repository evidence and the installed Effect version.
 
 ## Commands and Scope
 
@@ -10,19 +10,21 @@ $server scaffold <module>/<operation>
 $server scaffold <module>/<operation> using canonical layout
 ```
 
-`foundation` creates only missing cross-capability infrastructure. A public capability is the server portion of one operation's vertical slice: one real adapter-to-infrastructure flow plus only its missing prerequisites. Never generate examples, initialize an arbitrary application, or install a framework merely to match a known specialization.
+`foundation` creates only missing cross-capability infrastructure. A public capability is the server portion of one operation's vertical slice: one real contract-to-infrastructure flow plus only its missing prerequisites. Never generate examples.
 
-An unlisted language/runtime/framework is not unsupported. Use the generic contract, inspect repository conventions, retrieve current official resources, and derive the specialization. A runtime-neutral foundation may proceed when its complete role set is resolved. A public capability must resolve its complete transport and durable behavior before any writes.
+A repository that does not use Effect is not converted by a scaffold. Stop and report that this architecture requires Effect; adopting it is a migration the user must request explicitly. Do not initialize an application, install Effect or a host framework without approval, or rewrite existing modules to fit a documented example.
+
+A foundation scaffold may proceed when its complete role set is resolved. A public capability must resolve its complete transport and durable behavior before any writes.
 
 ## Preflight Before Writes
 
-1. Detect language, runtime, framework/transport, dependency/build manager, installed versions, module/package boundaries, workspace, source roots, composition roots, adapters, and tests.
-2. Inspect contracts, validation, configuration, errors, envelopes, logging, observability, actors/sessions, persistence, transactions, effects, analytics, and tests through public behavior.
+1. Detect the runtime, host (standalone server or a host framework mounting the web handler), build and dependency managers, the installed `effect` and `@effect/*` versions, module/package boundaries, workspace layout, source roots, composition roots, and tests.
+2. Inspect the root API definition, existing groups, public errors, transport gates, the current-actor key, the SQL client layer and migrations, the configuration service, logging/observability layers, analytics, and tests through public behavior.
 3. Discover the operation, explicit access policy, input/response contract, domain ownership, reads/writes, persistence, transaction boundary, side effects, and failure behavior.
 4. Select one service or one use case as the controller's application boundary.
 5. Classify every required boundary as `reuse`, `create`, `patch`, `blocked`, or `not-needed`.
-6. Retrieve current primary sources for version-sensitive dependency, configuration, lifecycle, module-format, build, and deployment decisions.
-7. Resolve exact compatible dependencies, show the smallest exact install command and rationale, and ask for approval.
+6. Resolve exact Effect APIs from the installed version's bundled guide, examples, and type declarations; retrieve version-matched primary sources for other packages.
+7. Resolve exact compatible dependencies (all Effect packages on one release line), show the smallest exact install command and rationale, and ask for approval.
 8. Validate the complete plan, install approved dependencies, verify the graph, and only then write.
 
 Evidence priority:
@@ -30,40 +32,43 @@ Evidence priority:
 ```text
 target repository + locks/config/installed types or source
   -> repository core architecture docs
-    -> version-matched official documentation
+    -> the installed Effect version's bundled guide, examples, and declarations;
+       version-matched official documentation for other packages
       -> official release notes/source
         -> non-primary sources only with explicit approval
 ```
 
-Fail closed on missing or contradictory evidence before affected writes. If several transports exist, ask which should expose the capability; reuse one contract, controller, and application boundary across transports. Do not persist a retrieval log or generator manifest.
+Fail closed on missing or contradictory evidence before affected writes. The HTTP API definition is the default transport; if the repository also exposes another Effect transport, ask which should expose the capability, and reuse the same controller and schemas. Do not persist a retrieval log or generator manifest.
 
 ## Safety and Atomicity
 
 - Preserve unrelated and dirty work.
 - Never overwrite, including canonical mode.
 - Reuse structural equivalents despite naming differences.
-- Do not create parallel controllers, errors, envelopes, loggers, persistence ports, transactions, or composition roots.
+- Do not create parallel controllers, error types, persistence ports, or composition roots.
+- Do not generate what Effect replaces: factories, a container, paired interfaces, an error base class or formatter, a transaction manager or transaction parameters, a logger port, a request-context store, a response envelope, a second schema library, or a second transport.
 - Do not emit placeholder contracts, unresolved imports, fake persistence, TODOs, unknown-access endpoints, generated headers, or scaffold metadata.
 - Patch dirty files only when narrow and unambiguous.
 - Treat prior scaffolded files as ordinary maintained code.
 
-Foundation scaffolding is atomic within its resolved role set. A public capability is atomic across its complete adapter-to-infrastructure flow; do not write inward layers while a required transport or durable adapter remains unresolved.
+Foundation scaffolding is atomic within its resolved role set. A public capability is atomic across its complete contract-to-infrastructure flow; do not write inward layers while a required host mount or durable layer remains unresolved.
 
 ## Layout Mode
 
-Default to adaptive placement: preserve compatible repository paths and stack idioms while enforcing architectural roles.
+Default to adaptive placement: preserve compatible repository paths and idioms while enforcing architectural roles.
 
-Canonical layout is stack-relative. Use a documented specialization when available. For an unlisted stack, derive and show a role-to-path mapping for approval:
+Canonical layout is stack-relative. Use the documented mapping when requested; otherwise derive and show a role-to-path mapping for approval:
 
 ```text
-shared wire contract       -> stack-native location
-framework adapter          -> stack-native location
-controller                 -> stack-native location
-service or use case        -> stack-native location
-repository/provider port   -> stack-native location
-infrastructure adapter     -> stack-native location
-composition root           -> stack-native location
-tests                      -> stack-native location
+contract (record, errors, API group) -> browser-safe contract location
+transport handlers                   -> module transport location
+controller                           -> module location
+service or use case                  -> module location
+repository port + layers             -> module location
+provider service                     -> module or shared infrastructure
+module layer + composition root      -> module / deployable
+migration                            -> shared infrastructure migrations location
+tests                                -> mirrored test location
 ```
 
 Canonical mode changes placement, never overwrite authority.
@@ -76,105 +81,115 @@ Activate only behavior the requested scaffold needs:
 
 | Infrastructure concern | Activation rule |
 | --- | --- |
-| Runtime validation | Serialized data crosses a trust boundary |
+| Runtime wire validation | Serialized data crosses a trust boundary |
 | Test tooling | A created public boundary needs executable verification |
 | Operational logging | Server diagnostics have an explicit owner |
 | Request/trace context | Correlation must propagate through an execution |
 | Outbound transport | An external provider call exists |
 | Persistence | The operation promises durable state |
-| Framework adapter | A public entrypoint is requested |
-| API description/RPC | The selected transport requires it |
+| Transport entry | A public entrypoint is requested |
+| API description | Derived from the definition; a committed artifact only when the deployable has external consumers |
 | Product analytics | A meaningful capability-owned behavioral event exists |
 | Environment configuration | The deployable declares build- or runtime-consumed external values |
 
-Do not choose packages or primitives in the generic slice. Reuse compatible repository implementations first, then a documented stack specialization, then current official ecosystem guidance. Resolve exact versions and obtain dependency approval. Never replace required validation with unchecked data, durable persistence with production memory, or tests with placeholders.
+Effect's own modules fulfil most of these concerns; driver, platform, and provider packages are still dependencies to resolve. Reuse compatible repository implementations first, then a documented specialization, then current official guidance. Resolve exact versions and obtain dependency approval. Never replace required validation with unchecked data, durable persistence with a production in-memory layer, or tests with placeholders. Do not activate authentication, analytics, an outbox, rate limiting, workflows, AI, or persistence merely because a package is installed.
 
 ## Contract and Access Discovery
 
 Use the first trustworthy contract source:
 
-1. Existing shared runtime-validated wire contract.
-2. Existing typed RPC contract.
-3. Generated or authoritative API specification.
-4. Existing handler/adapter schema.
-5. User-provided fields and behavior.
+1. An existing endpoint, record, or schema in shared contracts.
+2. A generated or authoritative API specification.
+3. User-provided fields and behavior.
 
-Ask for missing behavior and never infer a public response from a persistence entity. Normalize malformed input to the repository's validation error and expose only sanitized public details.
+Ask for missing behavior. A response is a record's wire variant or an explicit schema, with server-only fields excluded by declaration; never infer a public response from a persistence shape. Declare every expected failure as a public error on the endpoint. Malformed input is rejected by the contract; do not scaffold parsing code. Do not add a success envelope; preserve existing compatible pagination contracts.
 
 Require one explicit access policy: `public`, `authenticated`, `authorized`, or `system`.
 
-The framework adapter owns request/session extraction, authentication, cookies, headers, rate limiting, request observability, and transport-wide coarse gates. It passes narrow actor/application values inward.
+Transport gates are contract middleware declared on the group: authentication, which provides the current actor, rate limiting, and other coarse admission checks. A public endpoint's group carries no authentication gate and its controller method requires no actor. A system caller provides an explicit machine actor.
 
-The service or use case owns capability authorization: ownership, tenant membership, domain roles, target-resource lookup, and operation-specific permission invariants.
+The controller, service, or use case owns capability authorization: ownership, tenant membership, domain roles, target-resource lookup, and operation-specific permission invariants.
 
 ```text
-must remain true through HTTP, worker, CLI, or another transport
-  -> service or use case
+must remain true for every entrypoint: contract endpoint, foreign-protocol route, host call, tool, workflow
+  -> controller, service, or use case
 
-exists only to admit/shape one transport request
-  -> framework adapter
+exists only to admit one transport request
+  -> transport gate
 ```
 
-Never pre-fetch domain resources or implement capability policy in a transport adapter. Alternate transports call the same protected application boundary.
+Never pre-fetch domain resources or implement capability policy in a gate or handler. Every alternate caller goes through the same controller.
 
 ## Foundation and Capability Roles
 
 Create only missing foundation roles:
 
 ```text
-application errors
-operational logging port
-compatible response contracts
-runtime-neutral execution observability
-centralized transport mapping
+kernel: branded ids, actor + current-actor key, cross-module public errors, gate keys, pagination
+root API definition with problem-details handling for undecodable requests
+configuration service for the activated lifecycle surface
+logging / observability layer selection
+route layer and server entrypoint or host mount
 composition root
-configuration boundary when activated
 tests for created boundaries
 ```
 
-Do not activate persistence, transactions, auth, analytics, outbox, configuration variables, or providers without requested behavior. When configuration is activated, keep lifecycle schemas deployable-owned, permit unrelated ambient variables, and inject only normalized focused values. Treat publication/deployment credentials as inputs to separate side-effect execution rather than fields that invalidate cached artifact production.
+Do not activate persistence, authentication, rate limiting, analytics, outbox, configuration variables, or providers without requested behavior. When configuration is activated, keep lifecycle schemas deployable-owned, ignore unrelated ambient variables, and let inward layers receive services, never a complete configuration object. Treat publication/deployment credentials as inputs to a separate side-effect task.
 
 Every application-owned public capability preserves:
 
 ```text
-framework adapter
-  -> framework-neutral controller
-    -> one service OR one use case
-      -> repository/provider port
-        -> infrastructure adapter
+endpoint in the module's API group (input, success, status, errors, gates)
+  -> handler: one controller method
+    -> controller method: decoded input, at most the current actor, exactly the contract's errors
+      -> one service OR one use case
+        -> repository port + durable layer / provider service
+module layer and composition root patched so no requirement is open
 ```
 
-The adapter owns framework types, parsing, transport gates, observability, status/envelope, and centralized errors. The controller maps shared input and plain actor values, calls exactly one application boundary, maps the public response, and imports no framework types or generic context.
+Adding an operation to an existing module extends its files; it does not create parallel ones.
 
-For selected provider-native authentication/plugin endpoints, mount the documented handler without regenerating controllers or business-envelope wrappers. This boundary is limited to provider-managed behavior; custom application operations and directly reachable native endpoints must still enforce required policy. Load [Better Auth](runtimes/better-auth.md) when selected.
+For selected provider-native authentication/plugin endpoints, mount the documented handler without generating endpoints or controllers. This boundary is limited to provider-managed behavior; custom application operations and directly reachable native endpoints must still enforce required policy. Load [Better Auth](runtimes/better-auth.md) or [Supabase](runtimes/supabase.md) when selected.
 
-Use a service for one-domain behavior. Use a use case only for multi-service orchestration, cross-service transactions, outbox coordination, or post-commit effects. Do not let controllers or adapters orchestrate services.
+Use a service for one-domain behavior. Use a use case only for multi-service orchestration, cross-service transactions, outbox coordination, or post-commit effects. Do not create a use case for naming symmetry, and do not let controllers or handlers orchestrate services.
 
 ## Persistence, Transactions, and Effects
 
-Load only selected persistence leaves: [Drizzle](runtimes/drizzle.md), [Supabase](runtimes/supabase.md), or both. Keep application records/ports independent of provider schemas. Resolve required atomicity as a real shared transaction or a purpose-specific database operation; never scaffold a fake callback transaction across HTTP requests. Organization access work also loads the tenancy/authorization/RBAC leaves as relevant.
+Load the selected persistence leaf: [Effect SQL](runtimes/effect-sql.md) by default, [Supabase](runtimes/supabase.md) when its data API is used. Keep application records and ports independent of the provider. Organization access work also loads the tenancy/authorization/RBAC leaves as relevant.
 
-A persistence-promising public capability remains blocked until durable storage is resolved. Transaction state is opaque and database-only; never mix request IDs, traces, actors, loggers, analytics, or generic metadata into it.
+Do not scaffold transaction infrastructure. A multi-statement or multi-service write wraps its body in the SQL client's transaction, owned by the service or use case that owns the invariant. For data APIs without shared transaction participation, use an application-owned atomic repository operation implemented by a database function.
+
+A persistence-promising public capability remains blocked until durable storage is resolved; an in-memory layer is a test double, never production behavior. A capability that changes the schema includes its migration (`src/lib/shared/infra/migrations/` in the documented mapping); never edit an applied migration.
 
 Classify effects:
 
-- durable business effect -> outbox or equivalent durable mechanism;
-- operational diagnostic -> application logger, best effort;
-- product event -> separate analytics port;
-- unsafe-to-retry external effect -> after commit or durable worker.
+- durable business effect -> transactional outbox or equivalent durable mechanism;
+- operational diagnostic -> Effect logging, best effort;
+- product event -> the analytics service, best effort unless explicitly durable;
+- best-effort follow-up after a write -> the after-commit hook;
+- external effect that cannot safely retry -> after commit or a durable worker.
 
-Never perform unsafe external network effects inside a retryable transaction.
+Never perform an external network effect or CPU-heavy work inside a transaction body.
 
 ## Known and Derived Specializations
 
-For AI tools or workflow business steps, load [AI boundaries](operations/ai-boundaries.md) and the selected runtime leaf. Preserve the controller boundary for internal operations as well as public ones; pure engine control steps require no controller.
+For AI tools or workflow business activities, load [AI boundaries](operations/ai-boundaries.md) and the selected runtime leaf. Preserve the controller boundary for internal operations as well as public ones; pure engine control steps require no controller.
 
-- For Node.js, load `scaffolding` + `runtimes` and apply the canonical Node.js scaffolding guide plus the detected adapter guide.
-- For Next.js, Express, or Hono, verify the actual installed versions and load their documented adapter specialization.
-- For any other runtime/framework, keep `scaffolding` loaded, add the architecture slices the operation activates, inspect repository conventions, retrieve official sources, and derive the integration. Never stop merely because the stack lacks a named slice.
+- For Node.js, load `scaffolding` + `runtimes` and apply the Node.js mapping: strict TypeScript (block a repository that cannot enable it), one Effect release line, standalone serving or a host mount. A public capability is atomic: if the host mount cannot be resolved, write no inward capability files.
+- For Next.js, verify the installed version, require the Node.js runtime target, and apply the host mapping (the shared runtime file, the `runServer` helper for pages and actions, one catch-all route): created once per deployable, after which adding a capability touches no host file. Preserve existing provider-managed auth mounts and non-Effect routes, which take precedence by path.
+- For another JavaScript runtime or host, keep the inward roles and derive the entrypoint and serving integration from repository evidence and the installed Effect version's documentation.
 
 ## Verification and Handoff
 
-Verify wire contracts, controller mapping, service/use-case behavior and capability authorization, the real selected framework adapter and transport gates, and generated repository/provider adapters. Then run appropriate static/compile checks, lint/format checks, and the production build.
+Verify every created public boundary:
 
-Report detected stack/layout/tooling/access/persistence, consulted sources and version applicability, dependency decisions, application and authorization ownership, reused/created/patched/blocked roles and files, verification outcomes, and remaining actions.
+1. contract decoding and encoding, including absent server-only fields;
+2. controller authorization and single-boundary delegation;
+3. service or use-case behavior;
+4. the real handlers and gates through the in-memory generated client, including one declared error and one defect on the raw wire;
+5. repository behavior against the real database when a repository layer is generated;
+6. typecheck of the composition root with no open requirements, lint/format, and the production build, then start the deployable with its real commands: it fails fast on missing configuration, a host build does not require runtime-only secrets, and the new endpoint is served through the real mount.
+
+Use real infrastructure only for infrastructure-owned guarantees. Do not mutate unrelated configuration to hide failures; distinguish scaffold-caused failures from pre-existing drift.
+
+Report detected runtime, host, installed Effect versions, layout mode, tooling, access policy, and persistence; consulted sources and version applicability; dependency decisions; application and authorization ownership; reused/created/patched/blocked roles and files; verification outcomes; and remaining actions.

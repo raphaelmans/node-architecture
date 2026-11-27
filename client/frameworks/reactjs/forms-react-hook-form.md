@@ -2,41 +2,29 @@
 
 > React-specific conventions for implementing forms using `react-hook-form` and StandardForm components.
 
-Zod validation conventions live in `client/core/validation-zod.md`.
+Schema validation and form-schema composition live in `client/core/validation-schema.md`. This doc covers what is specific to React Hook Form.
 Server-state ownership patterns live in `client/frameworks/reactjs/server-state-patterns-react.md`.
 
 ## Overview
 
 Form handling uses:
 
-- **Zod** for schema validation
+- **Effect `Schema`** for validation (no Zod)
 - **react-hook-form** for form state management
-- **@hookform/resolvers** for Zod integration
+- **@hookform/resolvers** Standard Schema resolver, fed by `Schema.toStandardSchemaV1`
 - **StandardForm** components for consistent UI
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Form Schema (Zod)                       │
-│                   features/<feature>/schemas.ts              │
-└─────────────────────────────┬───────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     useForm + zodResolver                    │
-│                    Feature Component                         │
-└─────────────────────────────┬───────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   StandardFormProvider                       │
-│              Provides form context + layout                  │
-└─────────────────────────────┬───────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                  StandardForm* Components                    │
-│           Input, Select, Textarea, Field, etc.              │
-└─────────────────────────────────────────────────────────────┘
+Form schema (Effect Schema)          features/<feature>/schemas.ts
+        |
+        v
+resolver (built once in schemas.ts)  useForm in the feature component
+        |
+        v
+StandardFormProvider                 form context + layout
+        |
+        v
+StandardForm* components             Input, Select, Textarea, Field, ...
 ```
 
 ## Form State Subscriptions
@@ -56,90 +44,134 @@ Helper methods such as `setValue` and `reset` are not Proxy subscriptions; destr
 
 ## Schema Architecture
 
-Examples target Zod 4. `safeExtend` preserves refinements from the shared input schema and prevents incompatible field overwrites.
-
-### Three-Layer Schema Pattern
+### Three Layers
 
 ```
-Shared Input Contract
-       │
-       ▼ .safeExtend(UIOnlySchema.shape)
-Form Schema (UI-specific)
-       │
-       ▼ z.infer<>
-TypeScript Type
+Contract payload schema (shared)
+       |
+       v  Schema.Struct({ ...Payload.fields, <UI overrides and UI-only fields> })
+Form schema (UI-specific)
+       |
+       v  typeof FormSchema.Encoded  -> field values (what inputs hold)
+          typeof FormSchema.Type     -> submit value (after decoding)
 ```
+
+A form's field values are the schema's `Encoded` side and the submit handler receives its `Type` side. They are the same type unless a field transforms (for example `""` to `undefined`, or a numeric string to a number). Pass both to `useForm<Values, unknown, Shape>` so inputs and the submit handler are typed separately.
+
+How to compose the form schema from the contract payload (overrides, messages, cross-field filters, the payload builder) is owned by [Schema Validation](../../core/validation-schema.md#composition-example).
+
+### Resolver
+
+Wrap the bridge once so features do not repeat it:
+
+```typescript
+// src/common/forms/schema-resolver.ts
+import { standardSchemaResolver } from "@hookform/resolvers/standard-schema";
+import { Schema } from "effect";
+import type { FieldValues, Resolver } from "react-hook-form";
+
+export const schemaResolver = <S extends Schema.Codec<any, any>>(
+  schema: S,
+): Resolver<S["Encoded"] & FieldValues, unknown, S["Type"]> =>
+  standardSchemaResolver(Schema.toStandardSchemaV1(schema)) as Resolver<
+    S["Encoded"] & FieldValues,
+    unknown,
+    S["Type"]
+  >;
+```
+
+Build the resolver once, at module scope, beside the schema, and export it. `schemaResolver(...)` inside a component creates a new resolver on every render. Use `useMemo(() => schemaResolver(schema), [schema])` only when the schema itself depends on props or state.
 
 ### Form Schema Definition
 
 ```typescript
 // src/features/profile/schemas.ts
+import { Schema } from "effect";
+import { UpdateProfilePayload } from "@/lib/modules/profile/shared/contracts";
+import { schemaResolver } from "@/common/forms/schema-resolver";
+import { emptyToUndefined } from "@/common/forms/schemas";
+import { ImageAssetSchema } from "./image-upload.schema";
 
-import { z } from "zod";
-import {
-  UpdateProfileInputSchema,
-  type UpdateProfileInput,
-} from "@/lib/modules/profile/shared/contracts";
-import { ImageUploadSchema } from "@/features/profile/image-upload.schema";
+const Phone = Schema.String.check(
+  Schema.isPattern(/^\+?[0-9 ]{7,}$/, { message: "Enter a valid phone number." }),
+);
 
-// Compose the shared wire input with UI-only fields.
-export const ProfileFormSchema =
-  UpdateProfileInputSchema.safeExtend(ImageUploadSchema.shape);
+// Compose the contract payload with UI messages and UI-only fields.
+export const ProfileFormSchema = Schema.Struct({
+  ...UpdateProfilePayload.fields,
+  displayName: Schema.String.check(
+    Schema.isMinLength(1, { message: "Display name is required." }),
+  ),
+  phoneNumber: emptyToUndefined(Phone),
+  imageAsset: ImageAssetSchema,
+});
 
-export type ProfileFormShape = z.infer<typeof ProfileFormSchema>;
+export type ProfileFormValues = typeof ProfileFormSchema.Encoded; // field values
+export type ProfileFormShape = typeof ProfileFormSchema.Type; // submit value
+
+export const profileFormResolver = schemaResolver(ProfileFormSchema);
 
 // UI-only fields never cross the feature API boundary.
-export function toUpdateProfileInput({
-  imageAsset: _imageAsset,
-  ...candidate
-}: ProfileFormShape): UpdateProfileInput {
-  return UpdateProfileInputSchema.parse(candidate);
-}
+export const toUpdateProfilePayload = (
+  form: ProfileFormShape,
+): typeof UpdateProfilePayload.Type =>
+  Schema.decodeUnknownSync(UpdateProfilePayload)({
+    displayName: form.displayName,
+    phoneNumber: form.phoneNumber,
+  });
 ```
 
 ### UI-Only Schema
 
 ```typescript
 // src/features/profile/image-upload.schema.ts
+import { Schema } from "effect";
 
-import { z } from "zod";
-
-// Image asset for file uploads
-export const ImageAssetSchema = z.object({
-  file: z.instanceof(File).optional(),
-  url: z.string(),
+export const ImageAssetSchema = Schema.Struct({
+  file: Schema.optional(Schema.instanceOf(File)),
+  url: Schema.String,
 });
 
-export const ImageUploadSchema = z.object({
-  imageAsset: ImageAssetSchema,
-});
-
-export type ImageAsset = z.infer<typeof ImageAssetSchema>;
+export type ImageAsset = typeof ImageAssetSchema.Type;
 ```
 
 ### Cleared Inputs ("" -> undefined)
 
-Controlled inputs often emit an empty string (`""`) when a user clears a field.
-If the backend treats the field as optional, normalize `""` to `undefined` at the schema boundary.
-
-**Convention:**
-
-- Use `emptyToUndefined(...)` for optional fields where `""` should mean “not provided”.
-- Use `allowEmptyString(...)` only when `""` is a valid *value* (rare).
+Controlled inputs emit an empty string when a user clears a field. If the contract treats the field as optional, normalize `""` to `undefined` in the form schema.
 
 ```typescript
-import { z } from "zod";
-import { emptyToUndefined, S } from "@/path/to/shared/schemas";
+// src/common/forms/schemas.ts
+import { Schema, SchemaTransformation } from "effect";
 
-export const ProfileContactFormSchema = z.object({
-  displayName: S.profile.displayName,
-
-  // Input might be "" while editing; submit should send undefined
-  phoneNumber: emptyToUndefined(S.common.phone.optional()),
-});
-
-export type ProfileContactFormShape = z.infer<typeof ProfileContactFormSchema>; // phoneNumber: string | undefined
+export const emptyToUndefined = <S extends Schema.Codec<any, string>>(schema: S) =>
+  Schema.String.pipe(
+    Schema.decodeTo(
+      Schema.UndefinedOr(schema),
+      SchemaTransformation.transform({
+        decode: (value: string) => (value.trim() === "" ? undefined : value),
+        encode: (value: string | undefined) => value ?? "",
+      }),
+    ),
+  );
 ```
+
+The input holds a string (`Encoded`); the submit value is `string | undefined` (`Type`). Use it only for fields where an empty string means "not provided".
+
+### Server Errors on Fields
+
+Field-level validation comes from the form schema, before the request. The server's 400 response carries no field detail. A business rule tied to a field arrives as a declared error; map its `_tag` in the submit handler or the mutation's `onError`:
+
+```typescript
+onError: (error) => {
+  if (error._tag === "EmailAlreadyRegistered") {
+    setError("email", { message: error.message });
+    return;
+  }
+  setError("root", { message: error.message });
+}
+```
+
+See [Client Error Handling](../../core/error-handling.md).
 
 ## StandardForm Components
 
@@ -247,22 +279,20 @@ form.setError('root', { message: 'Failed to save. Please try again.' })
 'use client'
 
 import { useForm } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
 import {
   StandardFormProvider,
   StandardFormError,
   StandardFormInput,
 } from '@/components/form'
-import { ProfileFormSchema, type ProfileFormShape } from '../schemas'
+import { profileFormResolver, type ProfileFormShape, type ProfileFormValues } from '../schemas'
 
 export default function ProfileForm() {
-  const form = useForm<ProfileFormShape>({
-    resolver: zodResolver(ProfileFormSchema),
+  const form = useForm<ProfileFormValues, unknown, ProfileFormShape>({
+    resolver: profileFormResolver,
     mode: 'onSubmit',
     defaultValues: {
-      firstName: '',
-      lastName: '',
-      email: '',
+      displayName: '',
+      phoneNumber: '',
     },
   })
 
@@ -276,20 +306,14 @@ export default function ProfileForm() {
     <StandardFormProvider form={form} onSubmit={onSubmit}>
       <StandardFormError />
       <StandardFormInput<ProfileFormShape>
-        name='firstName'
-        label='First Name'
+        name='displayName'
+        label='Display Name'
         required
       />
       <StandardFormInput<ProfileFormShape>
-        name='lastName'
-        label='Last Name'
-        required
-      />
-      <StandardFormInput<ProfileFormShape>
-        name='email'
-        label='Email'
-        type='email'
-        required
+        name='phoneNumber'
+        label='Phone'
+        type='tel'
       />
       <Button type='submit' disabled={isSubmitting}>
         Save
@@ -305,7 +329,7 @@ export default function ProfileForm() {
 // src/features/profile/components/profile-form.tsx
 type UseProfileFormSyncFromQueryDataArgs = {
   data: Profile | undefined;
-  reset: UseFormReset<ProfileFormShape>;
+  reset: UseFormReset<ProfileFormValues>;
 };
 
 function useProfileFormSyncFromQueryData({
@@ -316,8 +340,8 @@ function useProfileFormSyncFromQueryData({
     if (!data) return;
 
     reset({
-      firstName: data.firstName ?? "",
-      lastName: data.lastName ?? "",
+      displayName: data.displayName,
+      phoneNumber: data.phoneNumber ?? "",
     });
   }, [data, reset]);
 }
@@ -325,12 +349,12 @@ function useProfileFormSyncFromQueryData({
 export default function ProfileForm() {
   const profileQuery = useQueryProfileCurrent();
 
-  const form = useForm<ProfileFormShape>({
-    resolver: zodResolver(ProfileFormSchema),
+  const form = useForm<ProfileFormValues, unknown, ProfileFormShape>({
+    resolver: profileFormResolver,
     mode: "onSubmit",
     defaultValues: {
-      firstName: "",
-      lastName: "",
+      displayName: "",
+      phoneNumber: "",
     },
   });
 
@@ -359,10 +383,7 @@ Why this pattern:
 - single responsibility: sync logic is isolated in one hook
 - testability: `useProfileFormSyncFromQueryData` can be unit tested independently
 - explicit sequencing: external data (`query.data`) is the source of truth for edit/update defaults
-
-RHF note (Context7 refs):
-
-- `useForm` supports `values`/`resetOptions`, but this architecture standardizes explicit `reset(...)` on external data changes for clearer submit/refetch sequencing in edit/update forms.
+- `useForm` also supports `values`/`resetOptions`; this architecture standardizes explicit `reset(...)` on external data changes for clearer submit/refetch sequencing in edit/update forms
 
 ### Async Options + Select Defaults
 
@@ -382,7 +403,7 @@ function EditScreen() {
 
 function HydratedForm({ defaultValues }: { defaultValues: FormValues }) {
   const form = useForm<FormValues>({
-    resolver: zodResolver(schema),
+    resolver: formResolver, // built once beside the schema
     defaultValues,
   })
 
@@ -413,9 +434,7 @@ export function useMutProfileUpdate() {
   return useMutation({
     mutationFn: updateProfile,
     onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: profileQueryKeys.current() }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: profileQueryKeys.current() });
     },
   });
 }
@@ -427,15 +446,13 @@ const catchErrorToast = useCatchErrorToast();
 const updateMut = useMutProfileUpdate();
 
 const onSubmit = async (data: ProfileFormShape) => {
-  const result = await catchErrorToast(
+  await catchErrorToast(
     async () => {
-      await updateMut.mutateAsync(toUpdateProfileInput(data));
+      await updateMut.mutateAsync(toUpdateProfilePayload(data));
       router.push(appRoutes.dashboard);
     },
     { description: "Profile updated successfully!" },
   );
-
-  if (!result.ok) return;
 };
 ```
 
@@ -452,9 +469,7 @@ export function useModProfileSync() {
 
   return {
     invalidateAfterUpdate: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: profileQueryKeys.current() }),
-      ]),
+      queryClient.invalidateQueries({ queryKey: profileQueryKeys.current() }),
   };
 }
 
@@ -467,8 +482,8 @@ export default function ProfileForm() {
   const updateMut = useMutProfileUpdate();
   const profileSync = useModProfileSync();
 
-  const form = useForm<ProfileFormShape>({
-    resolver: zodResolver(ProfileFormSchema),
+  const form = useForm<ProfileFormValues, unknown, ProfileFormShape>({
+    resolver: profileFormResolver,
     mode: "onSubmit",
   });
   const { reset } = form;
@@ -479,26 +494,19 @@ export default function ProfileForm() {
   });
 
   const onSubmit = async (data: ProfileFormShape) => {
-    const result = await catchErrorToast(
+    await catchErrorToast(
       async () => {
-        await updateMut.mutateAsync(toUpdateProfileInput(data));
+        await updateMut.mutateAsync(toUpdateProfilePayload(data));
         await profileSync.invalidateAfterUpdate();
         // Optional route transition:
         // router.push(appRoutes.dashboard);
       },
       { description: "Profile updated successfully!" },
     );
-
-    if (!result.ok) return;
-  };
-
-  const onError = (errors: FieldErrors<ProfileFormShape>) => {
-    // Optional: show a toast summarizing validation errors.
-    // Usually, field-level messages + StandardFormError are enough.
   };
 
   return (
-    <StandardFormProvider form={form} onSubmit={onSubmit} onError={onError}>
+    <StandardFormProvider form={form} onSubmit={onSubmit}>
       {/* ... */}
     </StandardFormProvider>
   );
@@ -550,7 +558,7 @@ export function useModDashboardSync() {
 const dashboardSync = useModDashboardSync();
 
 const onSubmit = async (data: ProfileFormShape) => {
-  await updateMut.mutateAsync(toUpdateProfileInput(data));
+  await updateMut.mutateAsync(toUpdateProfilePayload(data));
   await dashboardSync.invalidateSummary();
   router.push(appRoutes.dashboard);
 };
@@ -568,7 +576,7 @@ const onSubmit = async (data: ProfileFormShape) => {
 - Reusable completion analytics belong in the successful mutation hook.
 - Route/form-specific flow analytics may emit after the complete submit/cache-sync sequence succeeds.
 - Validation failures remain UI/form concerns and are not operational errors by default.
-- Transport and contract failures are already logged by `clientApi`/`featureApi`; forms must not report them again.
+- Transport and contract failures are already logged by the API runner; forms must not report them again.
 - Forms never import `debug`, Sentry, or analytics vendor SDKs.
 - Telemetry delivery never blocks the submit pipeline, toast, reset, or navigation.
 
@@ -622,7 +630,7 @@ const onSubmit = async (data: ProfileFormShape) => {
 
 ```typescript
 const form = useForm<FormType>({
-  resolver: zodResolver(schema),
+  resolver: formResolver,
   mode: "onSubmit",
 });
 ```
@@ -661,11 +669,10 @@ const {
 
 ```typescript
 // Schema
-export const formSchema = z.object({
-  imageAsset: z.object({
-    file: z.instanceof(File).optional(),
-    url: z.string(),
-  }),
+import { ImageAssetSchema } from './image-upload.schema'
+
+export const formSchema = Schema.Struct({
+  imageAsset: ImageAssetSchema,
 })
 
 // Form
@@ -700,8 +707,9 @@ This two-step flow can partially succeed: the entity may be created even if the 
 | Convention         | Standard                                        |
 | ------------------ | ----------------------------------------------- |
 | Schema location    | `features/<feature>/schemas.ts`                 |
-| Schema composition | Shared input `.safeExtend(UIOnlySchema.shape)` + explicit form-to-wire mapper |
-| Type inference     | `z.infer<typeof schema>`                        |
+| Schema composition | `Schema.Struct({ ...Payload.fields, ...ui })` + explicit form-to-payload mapper |
+| Type inference     | `typeof schema.Encoded` (field values), `typeof schema.Type` (submit value) |
+| Resolver           | `schemaResolver(schema)`, built once at module scope beside the schema |
 | Form wrapper       | `StandardFormProvider`                          |
 | Field components   | `StandardFormInput`, `StandardFormSelect`, etc. |
 | Complex fields     | `StandardFormField` with children               |
@@ -712,7 +720,7 @@ This two-step flow can partially succeed: the entity may be created even if the 
 ## Checklist
 
 - [ ] Form schema defined in `schemas.ts`, composed from a shared input contract
-- [ ] Form uses `zodResolver(schema)`
+- [ ] Form uses a resolver built once with `schemaResolver(schema)` beside the schema, not inside the component
 - [ ] Form wrapped in `StandardFormProvider`
 - [ ] `StandardFormError` included for API errors
 - [ ] Button disabled only when `isSubmitting` (default)
@@ -723,4 +731,4 @@ This two-step flow can partially succeed: the entity may be created even if the 
 - [ ] Loading state shows skeleton
 - [ ] Server data sync logic is isolated (for example `useProfileFormSyncFromQueryData`)
 - [ ] Mutation invalidation strategy chosen (hook-owned, coordinator sequencing through `useMod*Sync`, or hybrid)
-- [ ] Multi-key invalidation batched with `Promise.all(...)`
+- [ ] Multi-key invalidation batched with `Promise.all(...)`; a single invalidation is awaited directly

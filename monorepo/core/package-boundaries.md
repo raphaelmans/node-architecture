@@ -35,7 +35,15 @@ config           -X-> contracts, domain, capabilities, adapters, UI, apps
 any package      -X-> deployable apps
 ```
 
-Within a capability package, controllers may map wire contracts into application inputs, while services and use cases remain independent of serialized transport shapes. Contracts and domain packages are siblings; explicit boundary mappers translate between their representations.
+Within a capability package, controllers receive a contract's decoded input and return its decoded result, while services and use cases remain independent of serialized transport shapes. Contracts and domain packages are siblings; explicit boundary mappers translate between their representations.
+
+### Contract Package Contents
+
+On this branch a contract package holds the module's contract definition: its records, payload schemas, public errors, and the HTTP API group built from them. The kernel's shared identifiers, actor, cross-module public errors, pagination schemas, and transport-gate keys form a contract package of their own, which module contract packages may import. The deployable that serves the API composes the groups into the root API definition; client applications import the same definition to derive their client.
+
+A contract package is imported by browsers. It may depend on Effect's core, schema, and HTTP API definition modules only. It must not depend on SQL, platform, or HTTP server modules, on handler builders, layers, configuration, or secrets, or on a capability or adapter package. Transport-gate keys are contract; their implementations belong to the server application or an adapter package.
+
+A capability package owns controllers, use cases, services, and repository or provider ports as services, and exports a layer whose open requirements are those ports. An adapter package exports layers that satisfy them. Only a deployable application provides one to the other.
 
 Configuration edges are development-only and orthogonal to the runtime onion. Every consumer declares the config package it uses in its own manifest; config packages may compose other config packages and external tooling but never import runtime application code.
 

@@ -24,8 +24,8 @@ Use this for:
 Domain files stay function-based:
 
 - `domain.ts` and `helpers.ts` export pure functions
-- avoid feature API classes in domain files
-- keep mutable IO collaborators in `api.ts` (`I<Feature>Api` + class)
+- keep IO out of domain files
+- keep API access in `api.ts` (`make<Feature>Api(run)`)
 
 API request/response contracts are related but separate: they live in `shared/contracts/`, not `domain.ts`.
 
@@ -45,9 +45,11 @@ In a Next.js-first repo, place reusable domain logic under:
 src/lib/modules/<module>/
   shared/
     contracts/
-      <capability>.contract.ts # Zod wire schemas + inferred types
+      <module>.model.ts   # records and payload schemas (Effect Schema)
+      <module>.errors.ts  # public errors
+      <module>.api.ts     # HttpApiGroup
     schemas.ts      # (optional) non-transport domain schemas
-    types.ts        # (optional) non-Zod types
+    types.ts        # (optional) plain types
     domain.ts       # pure rules + calculations
     transform.ts    # pure canonical transforms (non-UI)
     index.ts        # (optional) stable exports
@@ -62,15 +64,15 @@ Import from anywhere (client or server) via:
 
 `<module>/shared/*` may import:
 
-- Zod and other packages that are present and safe in both runtimes
+- `effect` core modules, `effect/schema`, the definition modules of `effect/http-api`, and other packages that are present and safe in both runtimes
 
 `<module>/shared/*` must not import:
 
-- server-only infra (DB/ORM clients, logger, auth session attachment, tRPC router setup)
+- server-only infra (`effect/sql`, platform packages, services, layers, logger, auth session attachment)
 - client-only UI (React/Next components, shadcn/ui, browser-only APIs)
 - environment/config access (`process.env`-driven config)
 
-Contracts add a stricter rule: they model only serialized wire data and must not import ORM/database entity types. Use ISO datetime strings and other JSON-safe representations, then map them at runtime-specific boundaries.
+Contracts add a stricter rule: they model serialized wire data and must not import persistence or server modules. The schema owns the wire encoding (for example `DateTime` in code, ISO string on the wire); map to a plain feature model only where the client needs structurally serializable data.
 
 **Goal:** if a file is under `<module>/shared/`, it should remain importable by both server and client without side effects.
 

@@ -67,7 +67,7 @@ Run `/development init` (also `$development init`) to discover applicable instal
 
 ## Local Development Setup
 
-Invoke `$development setup nextjs`, `$development setup express`, or `$development setup hono` to install and configure local development using version-matched official documentation. Other Node.js HTTP servers use the detected adapter's official startup guidance. Mixed Next.js/API monorepos load both mappings. The skill updates package scripts, preserves direct startup, verifies assigned listener ports, and supplies existing origin variables only where needed, keeping peer targets within the same worktree. Machine trust and privileged setup need authorization for those effects. Canonical sources live under `development/core/`, `development/tools/`, `development/frameworks/`, and `development/runtimes/`.
+Invoke `$development setup nextjs` or `$development setup nodejs` to install and configure local development using version-matched official documentation. A standalone Effect HTTP server uses the Node.js mapping; other Node.js HTTP servers use the detected adapter's official startup guidance. Mixed Next.js/API monorepos load both mappings. The skill updates package scripts, preserves direct startup, verifies assigned listener ports, and supplies existing origin variables only where needed, keeping peer targets within the same worktree. Machine trust and privileged setup need authorization for those effects. Canonical sources live under `development/core/`, `development/tools/`, `development/frameworks/`, and `development/runtimes/`.
 
 ## Server Scaffolding
 

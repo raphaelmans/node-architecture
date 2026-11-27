@@ -48,7 +48,9 @@ interface AppLogger {
 
 Callers supply severity via the method, stable `eventName`, readable message, occurrence attributes, and the original error when applicable. Adapters supply timestamps, normalized severity, resource/release/environment fields, instrumentation scope, trace context, safe route/actor context, and serialized exceptions.
 
-Use dotted operational event names such as `<domain>.<operation>.<outcome>`. Never put IDs, URLs, timestamps, or other dynamic values in the name.
+Callers never set adapter-owned fields such as timestamps, trace/span ids, or release metadata. Attributes are telemetry-compatible primitives, not `Record<string, unknown>`. This port is client-only; server-side operational output is Effect's structured logger, which is unrelated to `AppLogger`.
+
+Use dotted operational event names such as `<domain>.<operation>.<outcome>`. Never put IDs, URLs, timestamps, or other dynamic values in the name. Reuse OpenTelemetry semantic attributes where they apply, keep application attributes under one documented namespace with low-cardinality values, and define `APP_ATTRIBUTES` once with the same serialized names on client and server so cross-boundary concepts such as the trace id never get per-adapter keys.
 
 Use ownership-first `debug` namespaces:
 
@@ -56,22 +58,31 @@ Use ownership-first `debug` namespaces:
 app:<feature>:<area>:<severity>
 ```
 
-`localStorage.debug` controls only the local sink. It must never affect remote collection.
+`localStorage.debug` controls only the local sink. It must never affect remote collection. Outside development the local sink is off unless the public build flag `allowBreakGlassLogging` in `BrowserBuildConfig` is `true`; break-glass then affects local display only.
+
+| Environment | Local `debug` sink | Remote sink |
+| --- | --- | --- |
+| Development | opt-in via `localStorage.debug` | off by default |
+| Test | spy or no-op | off |
+| Preview/staging | off or break-glass | non-production destination, sampled |
+| Production | off; gated break-glass only | unexpected errors, `error`, selected `warn`, sampled `info` |
 
 ## Ownership and Correlation
 
 Record a failure once:
 
-- `clientApi`: method, sanitized path, duration, status, retry exhaustion, network failure, server `requestId`.
-- `featureApi`: response-contract or mapping failure introduced there.
+- API runner: every failed API call that is not a declared domain error (network failure, contract violation, invalid request, server defect), one record per failed call. `toApiFailureRecord(error)` in `src/common/logging/api-failure.ts` is the single definition of that record (`api.request.failed` with the error tag, kind, and status); the composition root and tests call it as `logger.error(toApiFailureRecord(error), "API request failed")`.
+- `clientApi`: optional transport instrumentation (duration, status) only when operationally useful.
+- `featureApi`: nothing by default; it neither normalizes nor reports.
+- A declared domain error is a product outcome, not an operational failure, and is not reported.
 - query adapter: only a distinct final/cache outcome not already owned below.
 - workflow/business component: a multi-step workflow outcome distinct from one transport call.
 - framework error boundary: unhandled render/runtime exception.
 - presentation component: no routine operational logging.
 
-Do not call `featureApi.create(input, { logger, traceId, requestId, pathname })`. Inject the logger into emitting objects, establish runtime context once, let instrumentation supply trace/span fields, and preserve a server request ID through typed errors for support.
+Do not call `featureApi.create(input, { logger, traceId, pathname })`. Inject the logger into emitting objects, establish runtime context once, and let instrumentation supply trace/span fields. Correlation with the server is W3C trace context; error bodies carry no correlation field, and the client's trace id is the support/debugging handle. `traceparent` propagation is optional until browser tracing is adopted; when enabled it lives in the generated client's transport instrumentation, never in feature methods.
 
-Redact before fan-out. Never log secrets, credentials, cookies, authorization headers, raw bodies by default, query-bearing URLs, payment data, unrestricted objects, or unapproved personal data.
+Redact before fan-out so every sink shares one baseline; exception messages and stacks pass through redaction before remote export. Never log secrets, credentials, cookies, authorization headers, raw bodies by default, query-bearing URLs, payment data, unrestricted objects, or unapproved personal data.
 
 ## Product Analytics
 
@@ -89,9 +100,11 @@ interface ProductAnalytics {
 }
 ```
 
-Use past-tense `snake_case` event names with bounded properties. Emit completion events only after the meaningful operation succeeds. Attempt events are separate occurrences. Keep durable financial, compliance, or critical business facts on the server/outbox path rather than browser-only analytics.
+The port is synchronous for callers; adapters batch and swallow/report delivery failures so analytics never blocks submit, navigation, or a committed operation. Use past-tense `snake_case` event names with bounded properties, no dynamic identifiers in names, no raw form data, transport errors, or stack traces, and an intentional new version for a breaking schema change. Emit completion events only after the meaningful operation succeeds.
 
-Adapters own consent gating, identity/session lifecycle, batching, retry, common context, vendor mapping, and non-fatal failure reporting. Call `identify` after identity is available and `reset` on logout/account reset. Do not send email or raw form data by default.
+Owners: a successful mutation outcome belongs to the mutation hook or workflow that owns the action; page/screen views to the route/screen integration; UI-only interactions to the business component or a feature interaction hook. Presentation components receive callbacks. Workflow context such as `source` is injected into the mutation/workflow definition, never added to the input DTO or forwarded to the feature API unless the contract defines it as business data. Attempt events are separate occurrences. Keep durable financial, compliance, or critical business facts on the server/outbox path rather than browser-only analytics.
+
+Adapters own consent gating, identity/session lifecycle, batching, retry, common context, vendor mapping, and non-fatal failure reporting. Call `identify` after identity is available and `reset` on logout/account reset; consent changes affect future delivery without feature changes. Do not send email or other PII as a default identifier. A debug analytics adapter still emits product events, not `AppLogger` records, and fan-out to several destinations belongs in a composite adapter, never feature code.
 
 ## Runtime Assembly
 
@@ -102,14 +115,16 @@ src/common/
   logging/
     types.ts
     attributes.ts
-    factory.ts
-    adapters/
-    wrappers/
+    factory.ts          # createAppLogger
+    api-failure.ts      # toApiFailureRecord
+    context.ts
+    adapters/           # debug, console, noop, optional sentry
+    wrappers/           # context, redaction, sampling
   analytics/
     types.ts
-    factory.ts
+    factory.ts          # createProductAnalytics
     consent.ts
-    adapters/
+    adapters/           # noop, debug, <vendor>, composite when needed
   runtime/
     browser.ts
     request.ts
@@ -122,16 +137,17 @@ composition root
   -> BrowserBuildConfig -> focused public adapter values
   -> live consent policy -> createProductAnalytics(adapters, consent, logger)
   -> createAppLogger(sinks, context, redaction, sampling)
-  -> createClientApi(transport, logger)
-  -> create<Feature>Api(clientApi, toAppError, child logger)
+  -> one managed runtime providing the generated client service
+  -> API runner (runtime, report -> logger.error(toApiFailureRecord(error), "API request failed"))
+  -> make<Feature>Api(run)
 ```
 
 - `BrowserBuildConfig` never owns mutable consent or another live runtime service. The analytics adapter receives a separate policy that observes current consent for future delivery.
 - Browser instances are application-scoped.
-- SSR instances are request-scoped only when they capture headers, cookies, actor, request ID, or trace context.
+- SSR instances are request-scoped only when they capture headers, cookies, actor, or trace context.
 - Feature code receives `AppLogger` or `ProductAnalytics`, never `debug`, Sentry, a vendor SDK, or the runtime container.
 - Development uses opt-in local `debug`; tests use spies/no-ops; production uses filtered remote errors/warnings and sampled records.
-- Sentry is optional. For one occurrence, capture either the exception or a structured log record, not both.
+- Sentry is optional and covers unhandled exceptions/rejections, error-boundary exceptions, explicit unexpected errors, and filtered `error`/`warn` records. For one occurrence, capture either the exception or a structured log record, not both. Apply redaction, filtering, and sampling in its send hooks; never auto-forward every `console`/`debug` call or routine debug traffic.
 
 ## Safety and Tests
 
@@ -151,4 +167,4 @@ composition root
 
 ## Derivation Sources
 
-Derived from the source repository's logging, product-analytics, composition-root, error-handling, client API, React conventions, and Next.js transport/runtime documents. These paths are provenance only in an installed skill.
+Derived from the source repository's logging, product-analytics, composition-root, error-handling, client API, React conventions, and Next.js overview and API client documents. These paths are provenance only in an installed skill.

@@ -1,102 +1,141 @@
 # Server Configuration Boundaries
 
-> Treat external configuration as a deployable-owned adapter: validate declared inputs at the lifecycle that consumes them, normalize once, and inject narrow values inward.
+> Treat external configuration as a deployable-owned adapter: declare it with `Config`, materialize it once at the composition root, and hand narrow values inward.
 
 ## Configuration Surfaces
-
-Non-browser configuration separates build execution from runtime execution:
 
 | Surface | Consumer | Materialization | Visibility |
 | --- | --- | --- | --- |
 | `PrivateBuildConfig` | Artifact-producing build work | While producing the artifact | Private |
 | `ServerRuntimeConfig` | Server, worker, job runner, or function | At its runtime composition boundary | Private |
 
-The host supplies these values to the relevant execution. Application code does not retrieve or refresh environment-backed configuration over HTTP.
+The host supplies these values. Application code does not fetch or refresh environment-backed configuration over HTTP.
 
-## Deployable-Owned Schemas
+## The Executable Schema Is a `Config`
 
-Each deployable owns executable schemas for the external values it consumes. A schema:
+Each deployable declares the external values it consumes as an Effect `Config` and exposes the result as a service. The `Config` value is the executable environment schema: it names each variable, its type, default, and requiredness.
 
-- declares only application-owned variables for one lifecycle surface;
-- permits unrelated ambient variables rather than validating the entire process environment;
-- returns only declared, normalized fields;
-- identifies invalid fields without printing supplied values; and
-- is the source of truth for requiredness, optionality, defaults, and conditional configuration modes.
+```typescript
+// src/lib/shared/infra/config.ts
+import { Config, Context, Effect, Layer, Redacted } from "effect"
 
-A framework, platform, or tool may consume undeclared ambient variables directly. When application composition begins to depend on one, add it to the appropriate schema.
+type BillingConfig =
+  | { readonly enabled: false }
+  | { readonly enabled: true; readonly secretKey: Redacted.Redacted; readonly webhookSecret: Redacted.Redacted }
 
-## Lifecycle Validation
+const Billing = Config.Boolean("BILLING_ENABLED").pipe(
+  Config.withDefault(false),
+  Config.flatMap((enabled): Config.Config<BillingConfig> =>
+    enabled
+      ? Config.map(
+        Config.all({
+          secretKey: Config.Redacted("STRIPE_SECRET_KEY"),
+          webhookSecret: Config.Redacted("STRIPE_WEBHOOK_SECRET")
+        }),
+        (stripe) => ({ enabled: true, ...stripe })
+      )
+      : Config.succeed({ enabled: false })
+  )
+)
 
-Validate at the earliest lifecycle boundary where the dependent work has its required values:
+const schema = Config.all({
+  port: Config.Port("PORT").pipe(Config.withDefault(3000)),
+  databaseUrl: Config.Redacted("DATABASE_URL"),
+  logLevel: Config.LogLevel("LOG_LEVEL").pipe(Config.withDefault("Info")),
+  otlpEndpoint: Config.option(Config.URL("OTEL_EXPORTER_OTLP_ENDPOINT")),
+  billing: Billing
+})
 
-```text
-build host values
-  -> PrivateBuildConfig schema
-  -> build work that depends on them
-
-runtime host values
-  -> ServerRuntimeConfig schema
-  -> runtime composition
-  -> accept dependent traffic or work
+export class ServerRuntimeConfig extends Context.Service<ServerRuntimeConfig, Config.Success<typeof schema>>()(
+  "app/ServerRuntimeConfig"
+) {
+  static readonly layer = Layer.effect(ServerRuntimeConfig, Effect.gen(function*() {
+    return yield* schema
+  }))
+}
 ```
 
-Do not validate runtime-only secrets during a build that does not consume them. Conversely, a variable used while prerendering, generating code, or producing another artifact belongs to `PrivateBuildConfig` when it can change that artifact, even when a similarly named value is also used at runtime.
+A schema:
 
-When one external variable is genuinely consumed in both lifecycles, define its field contract once inside the deployable and compose it into both lifecycle schemas. Each lifecycle still receives and validates its own host-injected value; this does not create a shared global environment object.
+- declares only application-owned variables for one lifecycle surface;
+- ignores unrelated ambient variables;
+- returns only declared, normalized fields under framework-neutral names;
+- fails with a `ConfigError` that names the variable and the expectation, never the supplied value; and
+- is the source of truth for requiredness, optionality, defaults, and modes.
 
-Credentials that only authorize publication, deployment, source-map upload, or another external side effect are task execution inputs, not `PrivateBuildConfig`. Run that side effect separately from the cached artifact-producing task so it still executes when requested after a cache hit; make its credentials available without making credential rotation invalidate the artifact cache. Resolve the exact mechanism from the installed build system's current official documentation.
+Secrets are `Config.Redacted`. A `Redacted` value prints as `<redacted>` in logs, errors, and JSON; unwrap it with `Redacted.value` only at the call that needs the secret.
+
+A framework, platform, or tool may read undeclared ambient variables itself. When application composition starts depending on one, add it to the schema.
 
 ## Configuration Modes
 
-Optional capabilities use explicit modes. Activating a mode requires every field needed to compose that capability; missing unrelated variables do not implicitly enable or disable it.
+An optional capability uses an explicit mode, as `Billing` does above. Enabling the mode requires every value the capability needs; a missing unrelated variable neither enables nor disables it. The composition root branches on the mode to decide which layer to provide:
 
-```text
-capability disabled
-  -> no provider configuration required
-
-capability enabled
-  -> validate complete provider configuration
-  -> construct provider adapter
+```typescript
+const BillingLive = Layer.unwrap(Effect.gen(function*() {
+  const { billing } = yield* ServerRuntimeConfig
+  return billing.enabled ? StripeBilling.layer(billing) : Billing.layerDisabled
+}))
 ```
 
-Failure blocks only work that depends on the configuration. A required server-wide database configuration normally prevents startup, while configuration for a lazily activated administrative job may fail that job without redefining unrelated application behavior.
+## Lifecycle Validation
 
-## Composition and Framework Integration
+```text
+build host values   -> PrivateBuildConfig schema  -> build work that depends on them
+runtime host values -> ServerRuntimeConfig layer  -> runtime composition -> accept traffic or work
+```
 
-Map external names into framework-neutral configuration before crossing inward:
+- `ServerRuntimeConfig.layer` sits at the bottom of the composition root, so a missing or malformed value fails startup before the server listens. Nothing reads configuration lazily on a request path.
+- Do not validate runtime-only secrets during a build that does not consume them. A value that can change a build artifact belongs to `PrivateBuildConfig`, validated by the build entrypoint with its own `Config`.
+- When one variable is consumed in both lifecycles, define its `Config` once inside the deployable and compose it into both schemas. Each lifecycle still validates its own host-injected value.
+- Credentials that only authorize publication or deployment are task-execution inputs, not `PrivateBuildConfig`. See [Monorepo Environment Ownership](../../monorepo/core/environment.md).
+- Configuration for a lazily activated job may be a separate schema and layer provided only to that job, so its failure does not block unrelated startup.
+
+## Injecting Inward
 
 ```text
 DATABASE_URL
-  -> executable environment schema
   -> ServerRuntimeConfig.databaseUrl
-  -> composition root or framework provider
-  -> DatabaseConfig { connectionString }
-  -> database adapter
+  -> composition root: the SQL client layer
+  -> SqlClient
+  -> repositories
 ```
 
-Framework-owned dependency injection, configuration modules, lifecycle hooks, and testing support remain the outer composition mechanism. Inner controllers, services, use cases, repositories, domain objects, and shared contracts receive focused values or ports and never import the environment adapter, `process.env`, or a complete configuration object.
+- Only the composition root, and infrastructure layers built there, yield `ServerRuntimeConfig`.
+- Controllers, use cases, services, repositories, and contracts never import the configuration service, `Config`, or `process.env`. They depend on a service that was built from configuration, or receive a focused value through their layer constructor.
+- A reusable package exposes a layer constructor that takes normalized options (`StripeBilling.layer({ secretKey })`). It does not name environment variables or read the environment.
 
-Reusable packages accept normalized options through factories, constructors, or framework integration modules. They do not own deployable variable names or read a workspace-wide environment.
+Build a layer from configuration with `Layer.unwrap`, as `BillingLive` does in [Configuration Modes](#configuration-modes). The SQL client layer is built the same way; see [Effect SQL](../runtimes/nodejs/libraries/effect-sql/README.md).
+
+## Providers
+
+`Config` reads from the current `ConfigProvider`, which defaults to the process environment. Replace it rather than mutating `process.env`:
+
+```typescript
+// tests
+const TestConfig = ConfigProvider.layer(
+  ConfigProvider.fromUnknown({ DATABASE_URL: "postgres://localhost/test", BILLING_ENABLED: "false" })
+)
+```
+
+`ConfigProvider.fromDotEnv` and `fromDir` (mounted secret files) are available for local development and container platforms. Choose the provider in the entrypoint, not in application code.
 
 ## Documentation and Tests
 
-The executable schemas are authoritative. A committed `.env.example` is a checked, human- or agent-authored projection of all environment-backed lifecycle schemas owned by that deployable. Group fields by lifecycle and consumer, retain safe comments/placeholders, and never include real credentials.
+The `Config` schemas are authoritative. A committed `.env.example` is a checked projection of every environment-backed schema the deployable owns, grouped by lifecycle, with safe placeholders and no real credentials.
 
 Verify:
 
-- valid, missing, malformed, optional, and conditional schema cases;
+- valid, missing, malformed, defaulted, and mode-dependent cases by running the schema against `ConfigProvider.fromUnknown`;
 - schema-to-example key parity;
-- build validation only for values that can affect the produced artifact;
-- separate execution of requested publication/deployment side effects after cached or uncached builds;
-- runtime validation before dependent traffic or work;
-- framework composition with narrow configuration; and
-- logs and failures that never echo supplied configuration values.
+- that startup fails before listening when a required value is absent;
+- that a failure message contains the variable name and not its value; and
+- that no inward layer imports the configuration service.
 
 ## Related Docs
 
 - [Server Conventions](./conventions.md)
 - [Server Scaffolding Contract](./scaffolding.md)
 - [Next.js Environment Configuration](../runtimes/nodejs/frameworks/nextjs/environment-variables.md)
-- [NestJS Configuration](../runtimes/nodejs/frameworks/nestjs/configuration.md)
 - [Client Configuration Boundaries](../../client/core/configuration.md)
 - [Monorepo Environment Ownership](../../monorepo/core/environment.md)

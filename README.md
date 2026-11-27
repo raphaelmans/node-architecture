@@ -4,6 +4,10 @@
 
 This repo documents patterns and conventions, not package versions. Check the target project's `package.json` for actual versions.
 
+## Branch
+
+This is the `effect` branch: an Effect-native variant of `main`. Effect 4.x is the application runtime on the server and the contract, transport, and error substrate on the client. Roles, dependency direction, tenancy, and authorization are the same as on `main`; the mechanisms that realize them differ. [ADR 0010](./docs/adr/0010-adopt-effect-as-the-application-runtime.md) records the decision and its cost. Install skills from this branch only into repositories that have adopted Effect.
+
 ## Repo Surfaces
 
 | Surface | Purpose |
@@ -23,20 +27,22 @@ This repo documents patterns and conventions, not package versions. Check the ta
 | [docs/adr/README.md](./docs/adr/README.md) | Architecture decision records |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Source-doc and derived-skill maintenance rules |
 | [copy-guides.sh](./copy-guides.sh) | Disabled legacy entrypoint with migration guidance |
-| [assets/server-architecture-guide.html](./assets/server-architecture-guide.html) | Standalone interactive server architecture guide |
-| [assets/client-architecture-guide.html](./assets/client-architecture-guide.html) | Standalone interactive client architecture guide |
+| [assets/server-architecture-guide.html](./assets/server-architecture-guide.html) | Standalone interactive server architecture guide (stale on this branch) |
+| [assets/client-architecture-guide.html](./assets/client-architecture-guide.html) | Standalone interactive client architecture guide (stale on this branch) |
 | [Daily Brief worked example](./docs/examples/daily-brief.md) | Source-backed AI product feature and proposed method call tree under the playbook |
-| [Mastra reconciliation proposal](./docs/proposals/2026-11-14-mastra-reconciliation.md) | Official concept review, Zod ownership, controller boundaries, and proposed native integration policy |
+| [Mastra reconciliation proposal](./docs/proposals/2026-11-14-mastra-reconciliation.md) | Historical `main`-branch proposal; Mastra is not used on this branch |
+
+The two interactive guides under `assets/` have not been regenerated for this branch. They still describe the `main`-branch stack; the Markdown documents are authoritative.
 
 ## Technology Stack
 
 | Layer | Technologies |
 | ----- | ------------ |
-| Server | Next.js, tRPC, Drizzle ORM, PostgreSQL, Zod, Pino |
-| Client | Next.js/React, TanStack Query, Zod, adapter-based API/telemetry ports, `debug`, optional Sentry |
+| Server | Effect 4.x (services, layers, Schema, HTTP API, SQL, logging and tracing), PostgreSQL; Node.js server or a Next.js host |
+| Client | Next.js/React, TanStack Query, React Hook Form; Effect Schema contracts and the generated API client behind the feature API; `debug`, optional Sentry |
 | Monorepo | Tool-agnostic workspace conventions with a thin, version-resolved Turborepo specialization |
-| Testing | Vitest (unit), Playwright (E2E) |
-| AI | AI SDK model gateway; Mastra agents, tools, MCP servers, and workflows as adapters over application operations |
+| Testing | Vitest with the Effect test integration (unit), Playwright (E2E) |
+| AI | Effect AI model gateway and tools; Effect workflows; both as adapters over application operations |
 | Auth | Better Auth, Supabase Auth, or custom auth behind application-owned session and access boundaries |
 | Storage | Supabase Storage or custom storage |
 
@@ -63,7 +69,7 @@ node-architecture/
 2. Start with the relevant canonical index:
    [client/core/README.md](./client/core/README.md), [server/core/README.md](./server/core/README.md), [monorepo/core/README.md](./monorepo/core/README.md), or [development/README.md](./development/README.md).
 3. Use the terms defined in [CONTEXT.md](./CONTEXT.md).
-4. Keep framework/runtime details inside framework/runtime folders; keep core docs agnostic.
+4. Keep host-framework, database-driver, and vendor details inside framework/runtime folders. Server core docs are written against Effect; no core doc depends on a host framework, driver, or vendor.
 5. Treat [legacy/](./legacy/README.md) as reference-only material.
 
 ### Installing the Architecture Skills
@@ -89,9 +95,9 @@ src/
   features/<feature>/          client feature modules
   components/                  shared UI components
   common/                      cross-feature client contracts/utilities
-  lib/modules/<module>/shared/contracts/ canonical client/server Zod wire contracts
+  lib/modules/<module>/shared/contracts/ canonical client/server contract definitions (Schema, HTTP API)
   lib/modules/<module>/shared/ shared pure domain transforms
-  lib/modules/<module>/controllers/ framework-neutral server capability boundaries
+  lib/modules/<module>/controllers/ transport-neutral server capability boundaries
 ```
 
 ### Monorepo mapping
@@ -110,8 +116,8 @@ See [Monorepo Architecture](./monorepo/core/architecture.md) for activation and 
 
 | Principle | Description |
 | --------- | ----------- |
-| Explicit over implicit | No magic, clear dependency flow |
+| Explicit over implicit | Dependencies and failures appear in types; nothing is ambient |
 | Feature-based organization | Co-locate code by domain |
-| Type-safe end-to-end | Zod-backed contracts across boundaries |
+| Type-safe end-to-end | One contract definition drives server, client, and API description |
 | Layered architecture | Clear client/server/runtime responsibilities |
 | Composition over inheritance | Small focused units composed together |

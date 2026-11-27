@@ -19,7 +19,7 @@ Do not call all four surfaces “the Next.js environment.” Consumer and lifecy
 
 ## T3 Env as the Next.js Adapter
 
-[`@t3-oss/env-nextjs`](https://env.t3.gg/docs/nextjs) is the supported typed adapter when selected or already installed. It provides a framework-aware bridge between executable schemas and Next.js environment exposure; it does not become an inward architecture dependency.
+[`@t3-oss/env-nextjs`](https://env.t3.gg/docs/nextjs) is the supported typed adapter when selected or already installed. It provides a framework-aware bridge between executable schemas and Next.js environment exposure; it does not become an inward architecture dependency. T3 Env accepts Standard Schema validators, so the executable schemas are Effect `Schema` values passed through `Schema.toStandardSchemaV1`; confirm this against the installed T3 Env version. If it does not fit, decode an explicit object of statically referenced variables with `Schema.decodeUnknownSync` as described in the [core configuration contract](../../../../core/configuration.md#schema-mechanism). Effect's `Config` module is for the server runtime surface only.
 
 Before implementation, detect the installed Next.js, T3 Env, validator, TypeScript, module-system, and deployment versions. Retrieve their current official documentation before choosing:
 

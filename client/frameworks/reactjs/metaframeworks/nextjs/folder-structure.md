@@ -16,8 +16,8 @@ The tree is relative to the selected Next.js application root, which may be `app
 src/
   app/
     api/
-      trpc/[trpc]/route.ts
-      public/example/route.ts
+      [[...path]]/route.ts         # Effect HttpApi web handler (application API)
+      auth/[...all]/route.ts       # provider-managed auth routes, when selected
     (protected)/
       layout.tsx
       dashboard/page.tsx
@@ -39,10 +39,11 @@ src/
   lib/
     modules/<module>/
       shared/
-        contracts/                  # Shared client/server Zod wire contracts
+        contracts/                  # Shared client/server contracts (Effect Schema + HttpApiGroup)
   features/<feature>/
     search-params.ts                # Optional feature-owned query parser/serializer map
-    api.ts                          # Parses shared response contracts
+    api.ts                          # make<Feature>Api(run): Promise functions over the generated client
+    server.ts                       # Optional server-only prefetch through controllers (no HTTP)
     hooks.ts                        # TanStack Query adapter
     sync.ts                         # Optional named cache-sync operations
     realtime-api.ts                 # Optional provider-to-domain event boundary

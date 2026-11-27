@@ -6,7 +6,7 @@ Load with `react` when creating, updating or reviewing UI components, shared com
 
 Shadcn/ui is mandatory for new and modified React UI under this convention. Do not treat another component library as an equivalent specialization. An existing alternative system requires an explicit affected migration boundary; the convention does not expand a local task into a whole-application rewrite. Reviews report violations without mutation. Apply existing scaffolding and dependency authorization rules when setup is required.
 
-Inspect the owning workspace, installed versions, component configuration, aliases, resolved source and theme locations, primitive base, existing compositions and affected consumers. Use the installed `shadcn` skill when available. Retrieve current official documentation for the actual CLI and component APIs; do not assume a primitive base, import alias or package runner.
+Inspect the owning workspace, installed versions, component configuration, aliases, resolved source and theme locations, primitive base, existing compositions and affected consumers. Use the installed `shadcn` skill when available. Retrieve current official documentation for the actual CLI and component APIs; do not assume a primitive base, import alias or package runner. Follow the configured primitive base (for example Radix or Base UI); their composition APIs are not interchangeable.
 
 ## Three Ownership Tiers
 
@@ -18,7 +18,7 @@ Inspect the owning workspace, installed versions, component configuration, alias
 
 An installed shadcn component remains foundation UI even if it internally composes multiple controls. “Primitive” denotes its foundation role, not its element count. Existing StandardForm components in `components/form/` are a specialized shared composition namespace, not another tier.
 
-Use `composed-ui/` for new namespaces. Preserve a cohesive existing `custom-ui/` namespace during incremental work unless migration is requested; do not split shared ownership across duplicate directories. Resolve actual paths from repository configuration and package ownership.
+Use `composed-ui/` for new namespaces. Preserve a cohesive existing `custom-ui/` namespace during incremental work unless migration is requested; do not split shared ownership across duplicate directories. Resolve actual paths from repository configuration and package ownership; in a monorepo the same tiers apply inside the resolved app or shared UI package, and folder names alone do not justify package extraction.
 
 Features may import either shared tier. Compositions may import foundation components and other shared compositions without cycles. Foundation components never import compositions or features. Shared UI never imports feature contracts, business APIs, query adapters, route policies or infrastructure containers. Feature-specific presentation remains feature-owned even when it has no side effects or is reused by multiple screens.
 

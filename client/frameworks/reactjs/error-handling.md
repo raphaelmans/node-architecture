@@ -1,103 +1,76 @@
-# Error Handling (React) — Adapter + Facade
+# Error Handling (React): Normalized Error + Facade
 
-Standardize client error handling so UI code does **not** depend on transport/provider-specific error types (e.g. Axios, tRPC).
+Standardize client error handling so UI code does **not** depend on Effect, HTTP, or provider error types.
 
 Core contract lives in `client/core/error-handling.md`.
 
 ## Purpose
 
 - consistent UX (messages, retry, toasts)
-- provider swap-ability
-- simpler tests (fixtures can use `AppError`)
+- transport swap-ability
+- simpler tests (fixtures are `AppError` instances)
 
-## Problem
+## What React Code Receives
 
-Without a standard, components end up with scattered checks:
+Normalization already happened below React. The runner converts every failed call into an `AppError` and rejects the Promise with it; TanStack Query hands that value to hooks and components. The flow is drawn in [Where Normalization Happens](../../core/error-handling.md#where-normalization-happens).
 
-- `if (isAxiosError(err)) ...`
-- `if (isTRPCClientError(err)) ...`
+Register the error type once so no hook needs a generic argument:
 
-This leads to:
+```ts
+// src/common/errors/react-query.d.ts
+import type { AppError } from "@/common/errors/app-error";
 
-- duplicated logic
-- inconsistent UX
-- tight coupling to a library/provider
+declare module "@tanstack/react-query" {
+  interface Register {
+    defaultError: AppError;
+  }
+}
+```
 
-## Solution
+React code never calls `toAppError`, never inspects a `Cause`, and never checks `instanceof` on an Effect or HTTP error. The one allowed `instanceof` is narrowing `error.cause` to a declared contract error class to read a typed field.
 
-We implement **two layers**.
+## Facade (Recommended)
 
-### 1) Adapter (Required)
+Provide a small API for the rest of the app:
 
-Convert provider-specific errors -> one app-level error contract.
-
-- input: `unknown`
-- output: `AppError`
-
-Pattern: Adapter
-
-### 2) Facade (Recommended)
-
-Provide a small, consistent API for the rest of the app.
-
-- `normalize(err) -> AppError`
 - `message(appErr) -> string`
-- `retryable(appErr) -> boolean`
-- `applyToForm(appErr, setError)` (react-hook-form)
+- `retryable(appErr) -> boolean` (`kind === "network"`)
+- `applyToForm(appErr, setError, tagToField)` (react-hook-form)
+- `fromUnknown(err) -> AppError` for errors thrown by local callbacks that did not come through a feature API; it returns an existing `AppError` unchanged and wraps anything else as `kind: "unexpected"`
 - optional `reportUnhandled(error)` delegated to the framework error boundary
-
-Pattern: Facade (built on top of adapters)
-
-## ASCII Diagram
-
-Adapter (core):
-
-```text
-AxiosError / TRPCClientError / Unknown
-              |
-              v
-        toAppError(err)          <-- ADAPTER
-              |
-              v
-           AppError
-              |
-              v
-         UI uses AppError only
-```
-
-Facade (preferred entrypoint):
-
-```text
-UI / Hooks / Forms
-       |
-       v
-ErrorHandling Facade              <-- FACADE
-(normalize, message, applyToForm)
-       |
-       v
- toAppError(...)                  <-- ADAPTER
-```
 
 ## Usage Guidelines
 
 ### React Query hooks
 
-- Hooks backed by `I<Feature>Api` receive normalized `AppError` rejections and pass them through unchanged.
-- Direct-provider compatibility hooks normalize at their adapter boundary before exposing an error to components.
-- Business components use the facade only for truly unknown local callback errors; normalization is idempotent for an existing `AppError`.
-- Presentation components should never check provider-specific error types.
+- Hooks receive `AppError` rejections from feature APIs and pass them through unchanged.
+- Non-API adapters (provider auth SDKs, realtime, storage) construct `AppError` at their own boundary before exposing an error to hooks.
+- Presentation components never check provider-specific error types.
+
+```tsx
+const query = useQueryUser(id);
+
+if (query.error?._tag === "UserNotFound") return <UserNotFoundState />;
+if (query.error) return <ErrorState message={query.error.message} onRetry={query.refetch} />;
+```
 
 ### Forms (react-hook-form)
 
-- On submit error: normalize to `AppError`.
-- If `kind === "validation"`: map field errors via `setError(...)`.
-- Otherwise: show a safe user-facing message in UI/toast (generic fallback for internal failures).
+- Field validation comes from the form schema before submit.
+- On submit error, map a field-bound declared error by `_tag` with `setError(field, ...)`.
+- Otherwise show `error.message` in the root error or a toast. Non-declared kinds already carry safe generic text.
+
+```ts
+const tagToField = { EmailAlreadyRegistered: "email" } as const;
+
+onError: (error) => applyToForm(error, form.setError, tagToField);
+```
 
 ### Global handling (optional)
 
 - Let the framework error boundary report unhandled render/runtime exceptions through `AppLogger`/Sentry.
-- Do not blanket-report QueryClient failures when `clientApi` or `featureApi` already owns the operational record.
-- Avoid enforcing UI-specific behavior globally (forms often need local mapping).
+- Do not blanket-report QueryClient failures; the API runner already owns the operational record.
+- A global handler may react to `Unauthorized` by starting the session-expired flow. Avoid other UI-specific behavior globally; forms need local mapping.
 
 ## Toasts (Generic, Not Provider-Tied)
 
@@ -135,19 +108,14 @@ export interface ToastFacade {
 This wraps an async operation and:
 
 - on success: shows a toast using the provided toast options
-- on failure: normalizes the error to `AppError`, shows an error toast using the normalized message, and returns a typed result
-
-Behavior notes:
-
-- `successToast` is optional; omit it when you want error handling without success notification.
-- Error toast behavior is driven by normalized `AppError` and remains toast-provider-agnostic.
+- on failure: obtains the `AppError` (via `fromUnknown`), shows an error toast with its message, and returns its `_tag` and `message` as a plain result
 
 ### Result type
 
 ```ts
 export type AsyncResult<T> =
   | { ok: true; data: T }
-  | { ok: false; error: AppError };
+  | { ok: false; _tag: string; message: string };
 ```
 
 ### Signature
@@ -165,27 +133,20 @@ export function useCatchErrorToast(): <T>(
 const catchErrorToast = useCatchErrorToast();
 
 const onSubmit = async (data: ProfileFormShape) => {
-  const result = await catchErrorToast(
+  await catchErrorToast(
     async () => {
-      await updateMut.mutateAsync(toUpdateProfileInput(data));
+      await updateMut.mutateAsync(toUpdateProfilePayload(data));
       await onSubmitInvalidateQueries();
-      // Optional route transition:
-      // router.push(appRoutes.dashboard);
     },
     { description: "Profile updated successfully!", durationMs: 2500 },
   );
-
-  if (!result.ok) {
-    // Error toast has already been shown using a safe AppError-derived message.
-    // Optional: branch on result.error.kind for additional handling.
-    return;
-  }
 };
 ```
 
+The failure branch is the same plain `{ ok: false, _tag, message }` shape a server action returns for a declared failure. Read the returned result only when the caller reacts to a specific `_tag`; the error toast has already been shown.
+
 Notes:
 
-- The only place that knows about provider-specific errors is the adapter layer (`toAppError`).
 - `useCatchErrorToast` uses the toast facade (`ToastFacade.show`) under the hood, so it stays toast-library-agnostic.
 - Success toast fires only after the wrapped async callback resolves (for example after mutation + awaited invalidation).
 
@@ -193,15 +154,14 @@ Notes:
 
 Do:
 
-- Normalize once -> `AppError`
-- Keep provider checks inside adapters only
-- Preserve only user-safe messages in `AppError.message`; use generic fallback for internal failures
+- Branch on `_tag` for product reactions and on `kind` for classes of failure
+- Display only `AppError.message`
 - Use facade helpers for consistent UX
-- Keep error normalization separate from boundary-owned operational reporting
+- Keep error handling separate from boundary-owned operational reporting
 
 Don't:
 
-- Sprinkle provider-specific checks across UI
+- Import `effect` or inspect Effect error types in hooks or components
+- Call `toAppError` above the API runner
 - Put async error objects into Context to share them
-- Leak provider-specific error shapes into views
 - Import Sentry directly or report the same handled error at multiple layers

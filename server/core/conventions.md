@@ -1,939 +1,313 @@
 # Backend Architecture Conventions
 
-> Core architectural conventions defining layer responsibilities, dependency injection, and the kernel.
+> Layer responsibilities, dependency wiring, and kernel rules for an Effect-native server.
 
-Concrete SQL examples below use Drizzle as one implementation. Application records and repository ports are provider-independent; direct Supabase repositories and atomic database functions follow [the transaction contract](./transaction.md#choose-the-atomicity-boundary). Do not generate shared transaction infrastructure for a data API that cannot participate in it.
+On this branch Effect is the application runtime, not one adapter among several ([ADR 0010](../../docs/adr/0010-adopt-effect-as-the-application-runtime.md)). Every inward layer is an Effect service; contracts are `Schema`; composition is `Layer`. Examples target Effect 4.x. Resolve exact signatures from the installed version's bundled `node_modules/effect/AGENTS.md` and type declarations before writing code: several modules used here (`effect/http-api`, `effect/sql`, `effect/persistence`, `effect/workflow`, `effect/ai`) are marked unstable and may change in a minor release.
 
-## Layer Responsibilities
-
-### Transport + Contract Strategy
-
-- Contract source of truth is `Zod` schemas (see `./api-contracts-zod-first.md`).
-- Current primary transport is `tRPC`; OpenAPI is supported as migration/coexistence transport.
-- Transport adapters for application-owned capabilities (tRPC routers, Next.js/OpenAPI route handlers, Express/Hono/Nest handlers) must call framework-neutral controllers. Provider-native authentication/plugin routes follow the narrow [provider-managed endpoint boundary](./controllers.md#provider-managed-endpoints), retaining their native protocol without weakening application policy.
-- Business/domain layers MUST NOT import transport-specific types.
-- Capability naming and transport mapping rules are defined in `./endpoint-naming.md`.
-
-### Canonical Layer Chain
-
-All backend modules follow this chain:
+## Canonical Layer Chain
 
 ```text
-framework adapter -> controller
-                         ├─> service -> repository/provider
-                         └─> use case -> service(s) -> repository/provider(s)
+transport handler -> controller
+                        ├─> service -> repository / provider service
+                        └─> use case -> service(s) -> repository / provider service(s)
 ```
 
-When a controller selects a use case, that use case coordinates one or more services. When it selects a service, the capability is a single-domain read or write.
+| Layer | Effect form | Owns |
+| --- | --- | --- |
+| Transport handler | `HttpApiBuilder.group` (or an RPC, agent tool, workflow, cron adapter) | Wire decoding/encoding from the contract, transport gates, calling one controller method |
+| Controller | `Context.Service` per module, one method per operation | Capability authorization against `CurrentActor`, contract-to-command mapping, choosing one service or use case |
+| Use case | `Context.Service` with one `execute` | Coordinating more than one service or provider service, the transaction around that, outbox intent |
+| Service | `Context.Service` per module | Single-domain rules and self-contained reads/writes, including the transaction around its own multi-statement write |
+| Repository | `Context.Service` port plus a SQL (or other) layer | Data access, mapping rows to application records, translating known constraint failures |
 
-Dependency and testing boundaries must align to this flow.
+A controller selects a use case only when the operation coordinates more than one service or provider service. Everything else goes to one service. See [Controllers](./controllers.md).
 
-Canonical testing rules are defined in:
+## What Effect Removes
 
-- [Testing Service Layer](./testing-service-layer.md)
+These hand-built pieces from the non-Effect architecture do not exist here. Do not recreate them.
 
-Cross-cutting runtime standards are defined in:
+| Previously | Now |
+| --- | --- |
+| `make*` factories and a container | `Layer`; the deployable's composition root merges module layers |
+| `I*` interfaces beside every class | The service's type parameter is the port; layers are implementations |
+| `AppError` class hierarchy, `kind` mapping, error formatter | `Schema.TaggedError` in the typed error channel; defects for the unexpected |
+| `TransactionManager`, `TransactionOptions`, `tx` parameters | `sql.withTransaction`; participation is fiber-local |
+| `AppLogger` port and vendor adapter | `Effect.log*` with a `Logger` layer |
+| Request-context `AsyncLocalStorage` | Fiber context: spans, log annotations, `CurrentActor` |
+| Zod contracts plus hand-written route parsing | `Schema` contracts inside an `HttpApi` definition |
+| Zod-to-OpenAPI build step | Derived from the `HttpApi` definition |
+| tRPC router plus generated client | `HttpApiClient` derived from the same definition |
 
-- [Observability](./observability.md) — correlation, trace/span/event naming, and custom attribute namespace
-- [Logging](./logging.md) — `AppLogger`, redaction requirements, and log ownership
-- [Product Analytics](./product-analytics.md) — typed behavioral events and analytics adapters
+## Service Shape
 
-### Framework Adapters
-
-tRPC procedures, Next.js route handlers, Express/Hono/Nest handlers, and OpenAPI route registrations are framework-specific adapters. They are intentionally thin and replaceable.
-
-**Responsibilities:**
-
-- Extract framework request/context values
-- Establish observability scope and apply transport middleware
-- Authenticate credentials and produce a plain application `Actor`
-- Parse untrusted input with the shared Zod contract
-- Call one framework-neutral controller factory
-- Validate the shared response contract and construct the transport envelope/status
-- Let central transport error mapping handle failures
-
-**Rules:**
-
-- No command/result mapping that would need to be repeated in another transport
-- No service, use-case, repository, database, or vendor construction/calls
-- No module-specific error-to-HTTP/tRPC translation
-- Cross-cutting controls (auth and rate limiting) stay in transport middleware/procedures
-
-### Framework-Neutral Controllers
-
-Every externally exposed HTTP/RPC capability has a plain TypeScript controller under `modules/<module>/controllers/`. See [Framework-Neutral Controllers](./controllers.md) for the complete standard.
-
-**Responsibilities:**
-
-- Accept shared contract types and plain application types only
-- Map public input and actor data to an internal command when needed
-- Call **one** use case or **one** service per operation
-- Convert capability-level null outcomes into typed domain errors
-- Map internal results/entities to the shared response shape
-
-**Rules:**
-
-- No imports from Next.js, tRPC, Express, Hono, NestJS, or framework request/response packages
-- No HTTP status, header, cookie, envelope, or transport error decisions
-- No repository access or service-to-service orchestration
-- No generic request/transaction/telemetry context object
-
-**Guard placement:**
-
-- Cross-cutting authentication and coarse authorization-context enrichment belongs in reusable transport middleware.
-- A capability-specific lookup or invariant belongs in the selected service/use case.
-- If a capability needs two services, create a use case and inject it into the controller; do not add an ad-hoc pre-fetch in the framework adapter.
-
-```typescript
-// modules/user/user.router.ts
-
-import { z } from "zod";
-import { S } from "@/shared/kernel/schemas";
-import { GetUserResponseSchema } from "./shared/contracts";
-
-export const userRouter = router({
-  getById: protectedProcedure
-    .input(z.object({ id: S.ids.generic }))
-    .query(async ({ input, ctx }) => {
-      const result = await makeGetUserController().execute(
-        input,
-        toActor(ctx.session),
-      );
-      return GetUserResponseSchema.parse(result);
-    }),
-});
-```
-
-**Central Error Mapping:**
-
-Domain errors carry a transport-neutral `AppError.kind`. Each transport maps that kind once:
-
-```text
-AppError.kind
-  -> HTTP adapter: status code
-  -> tRPC middleware: TRPCError code
-  -> formatter: safe message + appCode + requestId
-```
-
-Routers do not repeat `try/catch` blocks or module-specific tRPC mappings. Unknown errors continue to the global formatter and become sanitized internal errors. See [Error Handling](./error-handling.md).
-
-### Multiple Routers Per Module
-
-Modules with distinct user roles or complex domains may expose multiple routers:
-
-```
-modules/reservation/
-  reservation.router.ts          # Guest/player procedures
-  reservation-coach.router.ts    # Coach-specific procedures
-  reservation-owner.router.ts    # Owner-specific procedures
-```
-
-Each router is registered separately in `root.ts`. This pattern is allowed when:
-
-- Procedures serve distinct user roles with different auth requirements
-- The module is large enough that a single router becomes unwieldy
-- Each router uses role-appropriate procedure bases (e.g., `protectedProcedure` vs `adminProcedure`)
-
-### Admin Sub-Router Pattern
-
-Modules with admin-facing procedures use an `admin/` sub-folder:
-
-```
-modules/court/
-  court.router.ts
-  admin/
-    admin-court.router.ts       # Uses adminProcedure
-```
-
-Admin routers are composed under `appRouter.admin.*` in root.ts and use `adminProcedure` (which enforces `session.role === "admin"`).
-
-### Use Cases (Application Layer)
-
-**What is a Use Case?**
-A use case represents a **business action or workflow**, not an HTTP endpoint.
-
-**Responsibilities:**
-
-- Orchestrate multiple services
-- Own transaction boundaries for multi-service operations
-- Coordinate side effects (email, audit, events)
-
-**Rules:**
-
-- Use cases may depend on multiple services
-- Use cases do **not** know about HTTP or ORM details
-- Use cases are class-based with an `execute` method
-- Constructor dependencies MUST be interface types (not concrete classes)
-
-**When to create a use case:**
-
-- Multi-service orchestration
-- Side effects (email, audit, events)
-- Complex workflows
-
-For background delivery side effects, prefer transactional enqueue using the outbox pattern:
-- [Async Jobs + Outbox](./async-jobs-outbox.md)
-
-**When NOT to create a use case:**
-
-- Simple read-only queries (controller calls one service)
-- Single-service writes (controller calls one service; service owns the transaction)
-
-```typescript
-// modules/user/use-cases/register-user.use-case.ts
-
-export class RegisterUserUseCase {
-  constructor(
-    private userService: IUserService,
-    private workspaceService: IWorkspaceService,
-    private notificationOutbox: INotificationOutbox,
-    private transactionManager: TransactionManager,
-  ) {}
-
-  async execute(command: RegisterUserCommand): Promise<User> {
-    const user = await this.transactionManager.run(async (tx) => {
-      const user = await this.userService.create(command.userData, { tx });
-
-      if (command.workspaceId) {
-        await this.workspaceService.addMember(command.workspaceId, user.id, {
-          tx,
-        });
-      }
-
-      await this.notificationOutbox.enqueueWelcomeEmail(user, { tx });
-
-      return user;
-    });
-
-    return user;
-  }
-}
-```
-
-### Services (Domain Layer)
-
-**Responsibilities:**
-
-- Encapsulate business rules
-- Operate on entities
-- Remain stateless
-- Own transactions for single-service writes
-
-**Rules:**
-
-- A service does not call another service
-- No orchestration logic
-- No infrastructure knowledge
-- Accept optional `TransactionOptions` for external transaction participation
-- Receive `AppLogger` only through interface-typed constructor injection when operational business logs are needed
-- Constructor dependencies MUST be interface types (not concrete classes)
-
-External side effects (including product analytics), cross-service coordination, and delivery policies belong in a use case. If delivery must survive process failure, the use case records outbox intent inside its transaction. A truly best-effort post-commit effect must be caught and logged so it cannot turn a committed operation into an apparent failure.
-
-**Method patterns:**
-
-- `create(data)` — owns its own transaction
-- `create(data, options?)` — participates when `options.tx` is provided, otherwise owns
+Define a service by extending `Context.Service`. The second type parameter is the port. Attach implementations as static layers.
 
 ```typescript
 // modules/user/services/user.service.ts
+import { Context, Effect, Layer, Option } from "effect"
+import { APP_ATTRIBUTES } from "@/shared/infra/observability"
+import type { UserId } from "@/shared/kernel/ids"
+import { EmailAlreadyRegistered, User, UserNotFound } from "../shared/contracts"
+import { UserRepository } from "../repositories/user.repository"
 
-export class UserService implements IUserService {
-  constructor(
-    private userRepository: IUserRepository,
-    private transactionManager: TransactionManager,
-  ) {}
+export interface NewUser {
+  readonly email: string
+  readonly name: string
+  readonly passwordHash: string
+}
 
-  async findById(id: string, options?: TransactionOptions): Promise<User | null> {
-    return this.userRepository.findById(id, options);
-  }
+export class UserService extends Context.Service<UserService, {
+  getById(id: UserId): Effect.Effect<User, UserNotFound>
+  register(input: NewUser): Effect.Effect<User, EmailAlreadyRegistered>
+}>()("app/user/UserService") {
+  static readonly layer = Layer.effect(
+    UserService,
+    Effect.gen(function*() {
+      const users = yield* UserRepository
 
-  async create(data: UserInsert, options?: TransactionOptions): Promise<User> {
-    // If options has a transaction, participate in it
-    if (options?.tx) {
-      return this.createInternal(data, options);
-    }
+      const getById = Effect.fn("UserService.getById")(function*(id: UserId) {
+        const user = yield* users.findById(id)
+        if (Option.isNone(user)) {
+          return yield* new UserNotFound({ message: "User not found.", userId: id })
+        }
+        return user.value
+      })
 
-    // Otherwise, own the transaction
-    return this.transactionManager.run(async (tx) => {
-      return this.createInternal(data, { tx });
-    });
-  }
+      const register = Effect.fn("UserService.register")(function*(input: NewUser) {
+        const row = yield* User.insert.makeEffect({
+          ...input,
+          email: input.email.toLowerCase()
+        }).pipe(Effect.orDie)
+        const user = yield* users.insert(row)
+        yield* Effect.logInfo("user registered").pipe(
+          Effect.annotateLogs({ [APP_ATTRIBUTES.targetUserId]: user.id })
+        )
+        return user
+      })
 
-  private async createInternal(
-    data: UserInsert,
-    options: TransactionOptions,
-  ): Promise<User> {
-    const existing = await this.userRepository.findByEmail(data.email, options);
-    if (existing) {
-      throw new UserEmailConflictError(data.email);
-    }
-    return this.userRepository.create(data, options);
-  }
+      return UserService.of({ getById, register })
+    })
+  )
 }
 ```
 
-### Repositories (Data Access Layer)
+Rules for every service:
 
-**Responsibilities:**
+- Resolve dependencies once, in the layer's `Effect.gen`, not inside each method. Method signatures then require nothing, or only request context such as `CurrentActor`.
+- Write methods with `Effect.fn("Service.method")`. The name becomes the span name.
+- The error channel lists only expected failures the caller can act on. Convert everything else to a defect with `Effect.orDie` at the point it stops being meaningful.
+- Name the service key `app/<module>/<Service>`. Keys must be unique in the process.
+- A layer that needs wiring only tests care about is exposed twice: `layerNoDeps` (requirements open) and `layer` (requirements provided).
 
-- Handle persistence
-- Translate between database records and entities
+## Request-Time Versus Build-Time Requirements
 
-**Rules:**
+Effect tracks two kinds of requirement and they are satisfied differently.
 
-- Repositories return entities, not DTOs
-- ORM/database code lives here
-- Accept `TransactionOptions` only when participating in a real shared transaction
-- Do not invent transaction boundaries; an adapter may encapsulate a transaction when implementing an explicitly atomic application operation
-- Repository interfaces MUST be defined and implemented explicitly
+- **Build-time**: services a layer yields while it is constructed. `Layer.provide` satisfies them.
+- **Request-time**: services a method yields when it runs. Inside an `HttpApi` handler these must come from middleware, not from `Layer.provide`.
+
+Only values that genuinely differ per request are request-time: `CurrentActor`, and nothing else by default. An adapter that must act with the caller's own credential (for example a user-scoped Supabase client) adds one more, provided by the same gate. If a handler's type shows `Request<"Requires", SomeService>`, a method resolved a service at call time; move that `yield*` into the layer.
+
+## Repositories
+
+The repository port lives in the module and speaks application records, not rows.
 
 ```typescript
 // modules/user/repositories/user.repository.ts
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import { SqlClient, SqlModel, SqlSchema } from "effect/sql"
+import { EmailAlreadyRegistered, User } from "../shared/contracts"
+import type { UserId } from "@/shared/kernel/ids"
 
-export class UserRepository implements IUserRepository {
-  constructor(private db: DbClient) {}
+export class UserRepository extends Context.Service<UserRepository, {
+  findById(id: UserId): Effect.Effect<Option.Option<User>>
+  findByEmail(email: string): Effect.Effect<Option.Option<User>>
+  insert(row: typeof User.insert.Type): Effect.Effect<User, EmailAlreadyRegistered>
+}>()("app/user/UserRepository") {
+  static readonly layer = Layer.effect(
+    UserRepository,
+    Effect.gen(function*() {
+      const sql = yield* SqlClient.SqlClient
+      const repo = yield* SqlModel.makeRepository(User, {
+        tableName: "users",
+        spanPrefix: "UserRepository",
+        idColumn: "id"
+      })
+      const byEmail = SqlSchema.findOneOption({
+        Request: Schema.String,
+        Result: User,
+        execute: (email) => sql`SELECT * FROM users WHERE email = ${email}`
+      })
 
-  private getClient(options?: TransactionOptions): DbClient | DrizzleTransaction {
-    return (options?.tx as unknown as DrizzleTransaction) ?? this.db;
-  }
-
-  async findById(id: string, options?: TransactionOptions): Promise<User | null> {
-    const client = this.getClient(options);
-    const result = await client
-      .select()
-      .from(users)
-      .where(eq(users.id, id))
-      .limit(1);
-
-    return result[0] ?? null;
-  }
-
-  async create(data: UserInsert, options?: TransactionOptions): Promise<User> {
-    const client = this.getClient(options);
-    const result = await client.insert(users).values(data).returning();
-
-    return result[0];
-  }
+      return UserRepository.of({
+        findById: (id) =>
+          repo.findById(id).pipe(
+            Effect.asSome,
+            Effect.catchTag("NoSuchElementError", () => Effect.succeedNone),
+            Effect.orDie
+          ),
+        findByEmail: (email) => byEmail(email).pipe(Effect.orDie, Effect.withSpan("UserRepository.findByEmail")),
+        insert: (row) =>
+          repo.insert(row).pipe(
+            Effect.catchReason("SqlError", "UniqueViolation", () =>
+              Effect.fail(new EmailAlreadyRegistered({ message: "This email is already registered." }))),
+            Effect.orDie
+          )
+      })
+    })
+  )
 }
 ```
 
-**Pessimistic Locking (`FOR UPDATE`) Pattern:**
+- Absence is `Option`, not `null` and not an error. The service or controller decides whether absence is a failure.
+- Translate a known constraint failure into the domain error it means. Let every other `SqlError` and `SchemaError` die; they are defects, never client-visible.
+- A repository never opens a transaction to compose with another repository. It joins whatever transaction is active. See [Transaction](./transaction.md).
+- A non-SQL implementation (for example a Supabase data API) provides another layer for the same port. Its calls do not join `sql.withTransaction` ([Transaction](./transaction.md#how-it-works)).
+- Each port also ships a `layerMemory` for tests, kept beside the port so it changes with it. See [Server Layer Testing](./testing-service-layer.md).
 
-For contended-state entities using a shared SQL transaction (reservations, availability slots), repositories may expose `findByIdForUpdate` variants. Data-API implementations instead keep the protected check and write inside one atomic operation:
+## Use Cases
 
 ```typescript
-async findByIdForUpdate(id: string, options: TransactionOptions): Promise<Entity | null> {
-  const tx = options.tx as unknown as DrizzleTransaction;
-  const result = await tx
-    .select()
-    .from(entities)
-    .where(eq(entities.id, id))
-    .for("update")
-    .limit(1);
+// modules/user/use-cases/register-user.use-case.ts
+export interface RegisterUserCommand {
+  readonly email: string
+  readonly name: string
+  readonly password: Redacted.Redacted
+}
 
-  return result[0] ?? null;
+export class RegisterUser extends Context.Service<RegisterUser, {
+  execute(command: RegisterUserCommand): Effect.Effect<User, EmailAlreadyRegistered>
+}>()("app/user/RegisterUser") {
+  static readonly layer = Layer.effect(
+    RegisterUser,
+    Effect.gen(function*() {
+      const sql = yield* SqlClient.SqlClient
+      const hasher = yield* PasswordHasher
+      const users = yield* UserService
+      const organizations = yield* OrganizationService
+
+      const persist = Effect.fn("RegisterUser.persist")(
+        function*(input: NewUser) {
+          const user = yield* users.register(input)
+          yield* organizations.createPersonal(user.id)
+          return user
+        },
+        sql.withTransaction,
+        Effect.catchTag("SqlError", Effect.die)
+      )
+
+      const execute = Effect.fn("RegisterUser.execute")(function*(command: RegisterUserCommand) {
+        const passwordHash = yield* hasher.hash(command.password) // before the transaction opens
+        return yield* persist({ email: command.email, name: command.name, passwordHash })
+      })
+
+      return RegisterUser.of({ execute })
+    })
+  )
 }
 ```
 
-Rules for `FOR UPDATE`:
+A use case exists only when it coordinates more than one service or provider service. It never calls a repository directly. Transforms passed to `Effect.fn` after the generator wrap the whole body, so the transactional section is its own function: external calls and CPU-heavy work such as password hashing run before or after it, never inside ([Transaction](./transaction.md)).
 
-- Only used within an active transaction (`options.tx` is required, not optional)
-- Execute on the transaction client (`options.tx`) so row locks are held until transaction end
-- Name methods `findByIdForUpdate`, `findByIdsForUpdate` to make locking intent explicit
-- Use only for entities where concurrent writes could cause data corruption
+## Composition
 
-**Repository Importing from `shared/domain.ts`:**
-
-Repositories may import pure functions from `modules/<module>/shared/domain.ts` for in-memory post-query filtering when the filtering logic is domain-specific and cannot be expressed in SQL:
+Each module exports one layer that provides its handlers with everything inward of them. The deployable's composition root merges module layers and supplies infrastructure once.
 
 ```typescript
-import { filterBlockingOverlaps } from "../shared/domain";
-
-async findConflicting(slotId: string, options?: TransactionOptions) {
-  const rows = await this.getClient(options).select().from(slots).where(...);
-  return filterBlockingOverlaps(rows); // pure domain filter
-}
+// modules/user/user.layer.ts
+export const UserModuleLive = UsersHandlers.pipe(
+  Layer.provide(UserController.layer),
+  Layer.provide(RegisterUser.layer),
+  Layer.provide(UserService.layer),
+  Layer.provide([UserRepository.layer, PasswordHasher.layer, OrganizationService.layer])
+)
 ```
 
-This is allowed because `shared/domain.ts` is pure and infrastructure-free.
+- Layers are memoized by reference: one `SqlClient` layer value provided at the root is one connection pool. Do not call a layer constructor twice for the same resource.
+- Only the composition root reads configuration and chooses infrastructure layers. See [Configuration](./configuration.md).
+- Session- or request-scoped values are never layers at the root. They are provided per request by middleware.
+- A missing dependency is a compile error at the composition root, on the line that launches or builds the runtime.
 
-## Dependency Injection & Factories
+## Kernel
 
-We use **manual DI with factories**.
-
-**Why:**
-
-- Explicit wiring
-- Easy testing
-- No hidden magic
-
-**Rules:**
-
-- Do not construct cross-layer dependencies outside factories/composition roots
-- Factories own all object creation
-- Factories MUST wire interfaces to implementations in one place for isolated testing
-
-### Factory Organization
-
-**Structure:** Per-module factories with a shared composition root.
-
-```
-src/lib/
-├─ shared/
-│  └─ infra/
-│     └─ container.ts       # Composition root - shared infra
-│
-├─ modules/
-│  └─ user/
-│     └─ factories/
-│        ├─ user.factory.ts # Module-specific wiring
-│        └─ index.ts
-```
-
-**Composition root (shared infrastructure):**
-
-```typescript
-// shared/infra/container.ts
-
-import { db } from "./db/drizzle";
-import { DrizzleTransactionManager } from "./db/transaction";
-import { appLogger } from "./logger";
-import { productAnalytics } from "./analytics";
-import type { TransactionManager } from "@/shared/kernel/transaction";
-import type { AppLogger } from "@/shared/kernel/logger";
-import type { ProductAnalytics } from "@/shared/kernel/product-analytics";
-
-export interface Container {
-  db: typeof db;
-  transactionManager: TransactionManager;
-  appLogger: AppLogger;
-  productAnalytics: ProductAnalytics;
-}
-
-let container: Container | null = null;
-
-export function getContainer(): Container {
-  if (!container) {
-    container = {
-      db,
-      transactionManager: new DrizzleTransactionManager(db),
-      appLogger,
-      productAnalytics,
-    };
-  }
-  return container;
-}
-```
-
-**Module factory (lazy singletons):**
-
-```typescript
-// modules/user/factories/user.factory.ts
-
-import { getContainer } from "@/shared/infra/container";
-import { UserRepository } from "../repositories/user.repository";
-import { UserService } from "../services/user.service";
-import { RegisterUserUseCase } from "../use-cases/register-user.use-case";
-import { RegisterUserController } from "../controllers/register-user.controller";
-
-let userRepository: UserRepository | null = null;
-let userService: UserService | null = null;
-
-export function makeUserRepository() {
-  if (!userRepository) {
-    userRepository = new UserRepository(getContainer().db);
-  }
-  return userRepository;
-}
-
-export function makeUserService() {
-  if (!userService) {
-    userService = new UserService(
-      makeUserRepository(),
-      getContainer().transactionManager,
-    );
-  }
-  return userService;
-}
-
-// Use cases: new instance per invocation
-export function makeRegisterUserUseCase() {
-  return new RegisterUserUseCase(
-    makeUserService(),
-    makeWorkspaceService(),
-    makeNotificationOutbox(),
-    getContainer().transactionManager,
-  );
-}
-
-// Framework adapters resolve controllers, never inner layers directly.
-export function makeRegisterUserController() {
-  return new RegisterUserController(
-    makeRegisterUserUseCase(),
-  );
-}
-```
-
-**Key principles:**
-
-- Container owns shared infrastructure (database, transaction manager, logger, analytics adapters)
-- Module factories own module-specific wiring
-- Repositories and services are lazy singletons (stateless)
-- Use cases and controllers are new instances per factory call by default. Services do not depend on use cases; controllers select the appropriate use case or service.
-- Framework adapters invoke controller factories only.
-- Factories are the _only_ place dependencies are instantiated
-
-## Kernel (Shared Core)
-
-### What is the Kernel?
-
-The **kernel** is the smallest, most stable core of the system.
-
-It contains:
-
-- Cross-cutting contracts
-- Fundamental abstractions
-- Zero domain or infrastructure logic
-
-Think of it as the **laws of the system**.
-
-### Kernel Rules
-
-Kernel code:
-
-- Must be framework-agnostic
-- Must be infra-agnostic
-- Must be domain-agnostic
-
-Kernel may import:
-
-- TypeScript types and runtime-neutral language features
-- Approved isomorphic libraries (see below)
-
-Kernel must NOT import:
-
-- `infra/`
-- `modules/`
-
-### Approved Kernel Dependencies
-
-- **zod** — Schema validation and type inference
-  - Used for: shared contracts and runtime type checks
-
-Kernel modules that are imported by the client must remain browser-safe. Node built-ins, environment access, and `server-only` markers belong in infrastructure/runtime modules, not the kernel.
-
-### Kernel Contents
-
-```
-shared/kernel/
-├─ contracts/         # Universal transport primitives only
-│  └─ index.ts
-├─ transaction.ts     # TransactionManager + TransactionContext + TransactionOptions
-├─ logger.ts          # AppLogger interface
-├─ product-analytics.ts # ProductAnalytics interface + event contracts
-├─ errors.ts          # Base AppError definitions
-├─ public-error.ts    # Public message policy helpers (getPublicErrorMessage, isInternalAppError)
-├─ pagination.ts      # Pagination types and schemas
-├─ response.ts        # API response types
-├─ schemas.ts         # Browser-safe reusable Zod primitives
-└─ auth.ts            # Session, UserRole, Permission types
-```
-
-**Why these belong in kernel:**
-
-- They are universal contracts
-- They are depended on by many layers
-- They must remain stable over time
-
-## Contracts, Commands, and Entities
-
-### Entities
-
-- Represent domain state
-- Used internally (services, repositories)
-- Contain business behavior
-- Do NOT represent API contracts
-
-**Approach:** Define application records beside the module's application/repository contract, independently of the persistence provider. Drizzle schema-derived and generated Supabase types stay inside their adapters and map to those records; add domain entity classes only when behavior attached to data justifies them. The schema example below defines a persistence row, not a service or public API contract.
-
-```typescript
-// shared/infra/db/schema.ts
-
-import { pgTable, uuid, text, timestamp } from "drizzle-orm/pg-core";
-import { createSelectSchema, createInsertSchema } from "drizzle-zod";
-
-export const users = pgTable("users", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  email: text("email").notNull().unique(),
-  name: text("name").notNull(),
-  passwordHash: text("password_hash").notNull(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
-
-export const UserSchema = createSelectSchema(users);
-export type User = z.infer<typeof UserSchema>;
-```
-
-### Shared API Contracts
-
-- Represent data crossing boundaries
-- Used by clients, framework adapters, and framework-neutral controllers
-- Shaped for API consumers
-- Validated at both sides of the network boundary
-
-For a single-project Next.js repository containing both client and server code, module-owned wire contracts use this mapping:
+The kernel is the small, stable, browser-safe set of definitions every module may import.
 
 ```text
-src/lib/modules/<module>/shared/contracts/
+shared/kernel/
+├─ ids.ts          # Branded identifier schemas
+├─ actor.ts        # Actor schema and the CurrentActor service key
+├─ errors.ts       # Cross-module public errors: Unauthorized, Forbidden, RateLimited
+├─ gates.ts        # Transport-gate middleware keys: Authentication, RateLimit
+└─ pagination.ts   # Page request and Paginated response schemas
 ```
 
-For a monorepo topology, move the same role to `packages/contracts/<module>/` when it crosses package boundaries. A new module places capability application behavior in `packages/capabilities/<module>/` and concrete infrastructure in activated adapter packages by default; preserve cohesive existing app-local ownership until migration is explicit. Deployable composition roots select the adapters. See [Monorepo Package Boundaries](../../monorepo/core/package-boundaries.md).
-
-**Zod-based contract pattern:**
+Kernel code follows the [Isomorphic Rules](./api-contracts-schema-first.md#isomorphic-rules) and contains no layers: `gates.ts` declares middleware keys, and their implementations are server infrastructure.
 
 ```typescript
-// src/lib/modules/user/shared/contracts/create-user.contract.ts
+// shared/kernel/actor.ts
+export class Actor extends Schema.Class<Actor>("Actor")({
+  userId: UserId,
+  kind: Schema.Literals(["user", "machine"])
+}) {}
 
-import { z } from "zod";
-
-export const CreateUserInputSchema = z.object({
-  email: z.string().email(),
-  name: z.string().min(1),
-});
-
-export const CreateUserResponseSchema = z.object({
-  id: z.string().uuid(),
-  email: z.string().email(),
-  name: z.string(),
-  createdAt: z.string().datetime(),
-});
-
-export type CreateUserInput = z.infer<typeof CreateUserInputSchema>;
-export type CreateUserResponse = z.infer<typeof CreateUserResponseSchema>;
+export class CurrentActor extends Context.Service<CurrentActor, Actor>()("app/kernel/CurrentActor") {}
 ```
 
-Naming and ownership rules:
+`CurrentActor` is a typed requirement, not ambient state: a method that needs the actor declares it in its requirement type, and the compiler refuses to run it until a transport gate or workflow activity provides one.
 
-- Shared wire schemas use `<Capability>InputSchema` and `<Capability>ResponseSchema`.
-- Shared wire types are inferred and use `<Capability>Input` and `<Capability>Response`.
-- Application-wide primitives such as pagination and response envelopes stay in `shared/kernel/`.
-- Module-owned contracts do not move to the kernel merely because the frontend imports them.
-- Server-only commands/internal DTOs may remain in `lib/modules/<module>/dtos/` or beside their use case.
-- Client-only form schemas and view models remain in `src/features/<feature>/`.
-- Database/ORM entities are never imported into shared contracts or client code.
+## Records, Contracts, Commands
 
-See [API Contracts: Zod-First](./api-contracts-zod-first.md) for the complete dependency and mapping rules.
+| Type | Defined with | Lives in | Purpose |
+| --- | --- | --- | --- |
+| Application record | `Model.Class` | Module `shared/contracts/` | Provider-independent domain state; source of the variants below |
+| Wire representation | `Model.json`, `jsonCreate`, `jsonUpdate` variants, or a plain `Schema` | Derived from the record | What crosses the network |
+| Persistence representation | `Model` select/insert/update variants | Derived from the record | What the repository reads and writes |
+| Server-only command | TypeScript interface or `Schema` | Beside its service/use case | Internal input whose shape differs from the wire payload |
 
-## Extended Module Sub-Folders
+One `Model.Class` declaration produces the persistence and wire variants, so a field such as `passwordHash` is excluded from the wire by declaration (`Model.FieldOnly(["select", "insert"])`), not by a mapper someone must remember to write. Use a separate plain `Schema` for a response that is a projection or aggregate rather than a record.
 
-Beyond the canonical structure (`controllers/`, `dtos/`, `errors/`, `factories/`, `repositories/`, `services/`, `use-cases/`, `shared/`), modules may contain these additional sub-folders when the domain requires them:
+`Model.Class` is browser-safe and may sit in shared contracts. If a record must not be importable by the client at all, keep the record server-side and define an explicit wire `Schema` in contracts.
 
-| Sub-Folder | Purpose | When to Use |
-| --- | --- | --- |
-| `lib/` | Stateless utility/parsing functions internal to the module | Module needs non-domain parsers, formatters, or adapters (e.g., CSV/XLSX/ICS parsing, AI mapping) |
-| `ops/` | One-off operational side-effect triggers | Module has domain-aware side effects triggered by other modules (e.g., posting a chat message when a reservation status changes) |
-| `http/` | Non-tRPC framework-adapter helpers | Module receives HTTP requests outside tRPC (for example queue dispatch or webhook entrypoints); helpers contain transport mechanics and delegate to a controller/specialized handler |
-| `queues/` | Queue interface + provider implementation | Module uses async job dispatch with an interface boundary (e.g., `INotificationDispatchQueue` + `QStashNotificationDispatchQueue`) |
-| `providers/` | Vendor-specific adapter implementations | Module abstracts an external service with a swappable provider interface (e.g., `IChatProvider` with Stream Chat and Supabase backends) |
-| `admin/` | Admin-gated router and related procedures | Module exposes admin-specific procedures using `adminProcedure` |
-| `schemas/` | Validation schemas separate from DTOs | Module has many schemas that serve multiple layers |
+## Module Folder
 
-Rules:
-
-- These sub-folders are opt-in. Only create them when the module's complexity justifies them.
-- `providers/` co-locate the interface and implementations together inside the module, not in `shared/infra/`. This keeps vendor-specific code contained.
-- `queues/` follow the same interface + implementation pattern as `providers/`.
-- `ops/` functions are called from use cases after commit, not from routers or services directly.
-
-## Module Shared Code (`lib/modules/<module>/shared/`)
-
-Some modules need **shared, reusable code** that is still domain-specific (not kernel).
-
-Convention:
-
-- Put module-owned shared code in the topology's resolved isomorphic boundary (`lib/modules/<module>/shared/` in one project or an activated contract/domain package when cross-package).
-- Treat it as potentially **isomorphic**: safe to import from both server and client code when needed.
-
-Typical contents:
-
-- `contracts/` containing Zod request/response schemas and inferred wire types
-- deterministic calculations and invariants (pure functions)
-- domain-specific error types that do not depend on server infrastructure
-
-Rules:
-
-- Must not import `shared/infra/*` (DB, logger, auth, tRPC init).
-- Must not depend on framework-only code.
-- Keep it pure and portable. Extract a workspace package only when current reuse, ownership, or runtime isolation activates that boundary.
-- Cross-runtime API contracts specifically belong in `shared/contracts/`; do not duplicate them in client feature folders or server `dtos/`.
-
-Example:
-
-- `modules/user/shared/contracts/create-user.contract.ts`
-- `modules/user/shared/domain.ts`
-
-### Mapping Rules
-
-- Controllers map entities/internal results to shared response shapes; framework adapters validate and serialize those shapes
-- Repositories never return DTOs
-- Public input-to-command and result-to-response mapping happens in controllers or dedicated pure mappers called by controllers
-
-## Complete Dependency Graph
-
-```
-Next.js / tRPC / OpenAPI adapter
-  -> make<Capability>Controller()
-       -> <Capability>Controller
-            ├─ simple read/write -> <Module>Service
-            │                         -> <Module>Repository
-            │
-            └─ orchestration     -> <Capability>UseCase
-                                      -> Service A -> Repository A
-                                      -> Service B -> Repository B
-                                      -> Outbox/provider port
-
-Factory/composition root constructs the complete graph:
-
-makeRegisterUserController()
-  -> RegisterUserController(
-       RegisterUserUseCase(
-         UserService(UserRepository(db), transactionManager),
-         WorkspaceService(WorkspaceRepository(db), transactionManager),
-         notificationOutbox,
-         transactionManager,
-       ),
-     )
+```text
+src/lib/modules/<module>/
+├─ shared/contracts/         # Browser-safe: records, public errors, HttpApiGroup
+│  ├─ <module>.model.ts
+│  ├─ <module>.errors.ts
+│  ├─ <module>.api.ts
+│  └─ index.ts
+├─ shared/domain.ts          # Optional pure domain functions
+├─ controllers/<module>.controller.ts
+├─ use-cases/<action>.use-case.ts     # Optional
+├─ services/<module>.service.ts
+├─ repositories/<module>.repository.ts
+├─ http/<module>.handlers.ts          # HttpApiBuilder.group
+├─ providers/                         # Optional vendor-backed services
+└─ <module>.layer.ts                  # Module composition
 ```
 
-## Return Type Summary
+Split a controller, service, or repository file when it stops being one cohesive responsibility, not on a schedule.
 
-| Layer | Returns | Type source |
-| --- | --- | --- |
-| Repository | Application record or explicit operation result | Application-owned repository/domain contract |
-| Service | Entity or internal domain result | Repository/domain model |
-| Use case | Internal application result | Use-case contract |
-| Controller | Shared response shape | `modules/<module>/shared/contracts/` |
-| Framework adapter | Kernel envelope + validated shared response payload | `shared/kernel/` + `modules/<module>/shared/contracts/` |
+## Dependency Rules
 
-**Rule:** Entities may flow internally, but every application-owned public transport maps and validates output through a shared response contract before serialization. Provider-managed auth endpoints retain their native protocol as defined above.
+- Dependencies point inward: handler → controller → use case → service → repository port.
+- Contracts and the kernel import nothing from server layers.
+- Only a module's `*.layer.ts` and the composition root import concrete infrastructure layers.
+- A module reaches another module through that module's service, never its repository.
+- No layer below the transport handler imports `effect/http` server modules or `effect/http-api` builders.
+- Do not use `Effect.runPromise` or `Effect.runSync` inside application code. Effects run at the edge: the server layer, a `ManagedRuntime` in a host framework, or a test.
 
-For organization-scoped behavior, compose [tenancy](./tenancy.md), [authorization](./authorization.md), and [RBAC](./rbac.md) as needed. Persistence implementations remain independent: [Drizzle](../runtimes/nodejs/libraries/drizzle/README.md), [Supabase directly](../runtimes/nodejs/libraries/supabase/data-access.md), or both. Shared callback transaction examples in this guide apply only to participating drivers; data-API atomic operations follow [the transaction contract](./transaction.md#choose-the-atomicity-boundary).
+## Module Checklist
 
-## Implemented Event-Driven Patterns
-
-See [Event Patterns](./event-patterns.md) for production-complete patterns:
-
-- Domain event log (append-only event tables for real-time broadcasting)
-- Notification outbox (transactional enqueue + async dispatch)
-- Side-effect procedures (`ops/` for best-effort post-commit work)
-- Command/query separation (framework-adapter-level, service-level, client API-level)
-
-See [Async Jobs + Outbox](./async-jobs-outbox.md) for the conceptual outbox pattern.
-
-## Non-Goals (Deferred)
-
-These remain **explicitly deferred**:
-
-- Formal event bus / pub-sub system
-- Separate read models / materialized projections (full CQRS)
-- Microservices
-
----
-
-## Layer-by-Layer Checklist
-
-Use this comprehensive checklist for EVERY module to ensure nothing is missed.
-
-### Errors Layer (`errors/<module>.errors.ts`)
-
-```typescript
-// Template - EVERY error class MUST follow this
-export class <Entity><ErrorType>Error extends <BaseError> {
-  readonly code = '<MODULE>_<ERROR_TYPE>';  // REQUIRED
-  constructor(<entityId>: string) {
-    super('<User-safe message>', { <entityId> });
-  }
-}
-```
-
-- [ ] Each error extends appropriate base (`NotFoundError`, `ConflictError`, `AuthenticationError`, etc.)
-- [ ] Each error has `readonly code = '<MODULE>_<ERROR_TYPE>'` (SCREAMING_SNAKE_CASE)
-- [ ] Code is unique across the entire application
-- [ ] Constructor passes IDs to details object
-- [ ] Message is user-safe (no internal details, stack traces)
-
-### Repository Layer (`repositories/<module>.repository.ts`)
-
-- [ ] Interface `I<Entity>Repository` defined with all method signatures
-- [ ] Class implements interface: `implements I<Entity>Repository`
-- [ ] Constructor accepts the selected persistence client; application interfaces/records expose no provider types
-- [ ] When shared transactions are supported, `getClient(options)` bridges the opaque context only at the repository boundary
-- [ ] Methods accept `options?: TransactionOptions` only when they can participate; otherwise an operation-level contract declares required atomicity
-- [ ] Returns `null` for not found (never throws)
-- [ ] Known database constraint violations caught and translated to domain errors
-- [ ] Raw database error messages never propagated as-is
-- [ ] No business logic
-- [ ] No logging
-
-### Service Layer (`services/<module>.service.ts`)
-
-- [ ] Interface `I<Entity>Service` defined with all method signatures
-- [ ] Class implements interface: `implements I<Entity>Service`
-- [ ] Constructor accepts **interface** types: `I<Entity>Repository` (not concrete)
-- [ ] Constructor accepts `TransactionManager` only for real shared-transaction work
-- [ ] Read methods: pass supported transaction `options` through when provided
-- [ ] Writes preserve the required atomicity through shared transactions or an explicit atomic repository operation; no fake cross-request transaction
-- [ ] Operational business events use injected `AppLogger`
-- [ ] Does not emit product analytics or call external providers; those belong in a use case
-- [ ] Event names: `<entity>.<past_tense_action>` format
-- [ ] Returns `null` for not found when absence is an internal result (controller decides the public capability error)
-- [ ] No service-to-service calls; cross-service work belongs in a use case
-
-### Use Case Layer (`use-cases/<name>.use-case.ts`)
-
-- [ ] Only created for multi-service orchestration or side effects
-- [ ] Constructor accepts **interface** types (not concrete classes)
-- [ ] Constructor accepts `TransactionManager` only when the workflow uses a real shared transaction; otherwise compose an explicit atomic operation or compensating workflow
-- [ ] Constructor accepts interface-typed `AppLogger`/`ProductAnalytics` only when used
-- [ ] Throws **domain errors** (NOT generic `Error`)
-- [ ] Required external delivery intent is enqueued INSIDE the transaction through an outbox port
-- [ ] Direct external calls occur only AFTER commit and are caught/logged as best-effort
-- [ ] DB operations occur INSIDE the transaction
-- [ ] Operational logs use injected `AppLogger`; product events use injected `ProductAnalytics`
-
-```typescript
-// CORRECT - domain error
-if (!result) throw new EntityNotFoundError(id);
-
-// WRONG - generic error
-if (!result) throw new Error('Entity not found');
-```
-
-### Factory Layer (`factories/<module>.factory.ts`)
-
-- [ ] Lazy singleton for DB-backed modules (repository, service)
-- [ ] Request-scoped for request-dependent modules (auth with cookies)
-- [ ] Exposes one controller factory per public capability
-- [ ] Framework adapters use controller factories only
-- [ ] Returns interface type in JSDoc/type hints
-- [ ] Uses `getContainer()` for shared dependencies
-
-### Shared API Contract (`shared/contracts/`)
-
-- [ ] One Zod schema source for each public input and response
-- [ ] Types are inferred as `<Capability>Input` and `<Capability>Response`
-- [ ] Both client `featureApi` and server transport import the same contract
-- [ ] Contract models the serialized wire shape, including ISO datetime strings
-- [ ] No imports from DB, server infrastructure, framework code, environment, or client UI
-- [ ] Sensitive/internal entity fields are absent from response schemas
-
-### Server-Only Command DTO (`dtos/`, Optional)
-
-- [ ] Exists only when internal orchestration differs from the public input contract
-- [ ] Is mapped explicitly from the shared input contract
-- [ ] Is never imported by client code
-
-### Controller Layer (`controllers/<capability>.controller.ts`)
-
-- [ ] Plain TypeScript with no Next.js, tRPC, Express, Hono, NestJS, or transport imports
-- [ ] Accepts shared input types and plain application types such as `Actor`
-- [ ] Constructor accepts one service or use-case interface
-- [ ] Maps shared input to an internal command when shapes differ
-- [ ] Calls exactly one use case or service
-- [ ] Converts capability-level null outcomes into typed domain errors
-- [ ] Maps internal result/entity values to the shared response shape
-- [ ] Accepts no request, observability, transaction, or service-locator context object
-
-### Framework Adapter Layer (`<module>.router.ts`, `app/api/**/route.ts`)
-
-- [ ] Uses appropriate procedure base (`publicProcedure`, `protectedProcedure`, `adminProcedure`, or rate-limited variant)
-- [ ] Input validated with `.input(ZodSchema)`
-- [ ] Calls one controller factory: `make<Capability>Controller()`
-- [ ] Never calls or constructs a service, use case, repository, or provider directly
-- [ ] No business logic
-- [ ] No direct logging (handled by middleware)
-- [ ] Shared response schema validates the controller result before serialization
-- [ ] Domain errors bubble to the shared transport error middleware/handler
-- [ ] No repeated `try/catch` solely for status/code translation
-- [ ] Central mapping derives transport codes from `AppError.kind`
-- [ ] No raw error messages from libraries/DB in `TRPCError` message field
-
-### Transport Infrastructure (`shared/infra/trpc/`, OpenAPI/HTTP route adapters)
-
-Common:
-
-- [ ] Zod schema contracts reused from canonical contract definitions
-- [ ] No business logic in transport adapter
-- [ ] Framework adapter calls a framework-neutral controller only
-- [ ] Request-scoped metadata (`requestId`) present in error mapping
-- [ ] Auth/rate-limit enforcement applied at transport boundary
-- [ ] Async observability scope established before application code runs
-
-tRPC-specific:
-
-- [ ] Logger middleware applied to ALL procedures
-- [ ] Every procedure inherits central application-error mapping and request logging
-- [ ] `publicProcedure = baseProcedure`
-- [ ] `protectedProcedure = baseProcedure.use(authMiddleware)`
-- [ ] `adminProcedure = protectedProcedure.use(adminMiddleware)` (requires `session.role === "admin"`)
-- [ ] `rateLimitedProcedure(tier)` — factory returning rate-limited public procedure
-- [ ] `protectedRateLimitedProcedure(tier)` — factory returning rate-limited protected procedure
-- [ ] `adminRateLimitedProcedure(tier)` — factory returning rate-limited admin procedure
-- [ ] Error formatter uses contextual `AppLogger`; correlation is added by the logger adapter
-- [ ] Known errors (`AppError`) logged at `warn` level
-- [ ] Unknown errors logged at `error` level
-- [ ] Context includes contextual `log`, `requestId`, `clientIdentifier`, `clientIdentifierSource`, `cookies`, `origin`
-- [ ] Context creation enriches session with role from `user_roles` table when authenticated
-- [ ] Application services receive the contextual `AppLogger` through factories, not transport context parameters
-
-OpenAPI-specific:
-
-- [ ] Route handlers validate inputs with shared Zod schemas and call the same controller as other transports
-- [ ] Error mapping returns shared error contract (`code`, `message`, `requestId`, `details?`)
-- [ ] Response payload shape follows shared API contract guidance
-
-```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-
-// Error response includes requestId; contextual logger adds its namespaced form.
-ctx?.log.warn(
-  {
-    err: cause,
-    "error.type": cause.code,
-    [APP_ATTRIBUTES.errorDetails]: cause.details,
-  },
-  cause.message,
-);
-```
-
-### Root Router Registration
-
-- [ ] tRPC router imported in `shared/infra/trpc/root.ts` (if tRPC is enabled)
-- [ ] OpenAPI framework adapter wired in runtime router tree (if OpenAPI is enabled)
-
-### Testability Standard (MUST)
-
-- [ ] Layer tests exist for all implemented layers in the module:
-  - framework-adapter tests
-  - controller tests
-  - use case tests (if use case exists)
-  - service tests
-  - repository tests
-- [ ] Test doubles (stub/spy/mock/fake) are chosen per boundary and documented in tests
-- [ ] Fixture-based regression tests exist for unstable boundary contracts
-- [ ] Dual-transport capabilities include parity tests (tRPC vs OpenAPI)
-- [ ] Test structure follows `core/testing-service-layer.md`
-
-### Final Module Verification
-
-- [ ] TypeScript compiles without errors
-- [ ] All interfaces have implementations
-- [ ] Layer test suites pass for implemented layers
-- [ ] All error classes have unique codes
-- [ ] Operational business events logged through injected `AppLogger`
-- [ ] Product events emitted through `ProductAnalytics`, not `AppLogger`
-- [ ] No logging in repository layer
-- [ ] No generic `Error` throws in use cases
-- [ ] Request-scoped logs receive the namespaced request ID and trace context from `AppLogger`
+- [ ] Record defined once with `Model.Class`; server-only fields restricted with `Model.FieldOnly`
+- [ ] Public errors are `Schema.TaggedError` with `httpApiStatus`, declared on each endpoint that can return them
+- [ ] `HttpApiGroup` added to the root `HttpApi`
+- [ ] Repository port returns `Option` for absence and translates known constraint failures
+- [ ] Service methods use `Effect.fn`, resolve dependencies in the layer, expose only expected errors
+- [ ] Use case added only when it coordinates more than one service or provider service
+- [ ] A multi-statement write is wrapped once in `sql.withTransaction`, by the service or use case that owns the invariant
+- [ ] Controller method per operation; requires at most `CurrentActor`
+- [ ] Handlers call the controller and nothing else
+- [ ] Module layer provides the whole inward graph; composition root compiles with no open requirements
+- [ ] Tests per [Server Layer Testing](./testing-service-layer.md)

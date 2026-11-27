@@ -1,6 +1,6 @@
 # Legacy Reference
 
-This folder contains historical documentation that is useful for context but is not canonical.
+This folder contains historical documentation that is useful for context but is not canonical. It describes the stack that preceded `main`, and therefore also precedes the Effect-native guidance on this branch; none of its mechanisms apply here.
 
 Use the canonical docs first:
 

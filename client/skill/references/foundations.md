@@ -20,8 +20,8 @@ Single-project and monorepo topologies are equal canonical mappings. Load `works
 
 Place behavior by asking, in order:
 
-1. Is it transport-specific? Put it behind `clientApi` or the metaframework transport adapter.
-2. Is it endpoint-scoped parsing or mapping? Put it in the feature API.
+1. Is it transport-specific (base URL, credential attachment, retry/timeout wiring)? Put it in the generated `clientApi` service or the metaframework boundary.
+2. Is it endpoint selection, argument mapping, or contract-to-model mapping? Put it in the feature API. Error classification belongs to the API runner, never to a feature.
 3. Is it a serialized client/server contract? Put it in the resolved shared-contract boundary: the owning module locally or an activated contract package when cross-package.
 4. Is it query, mutation, or cache behavior? Put it in the query adapter.
 5. Is it a pure cross-runtime rule? Put it in the owning module's shared domain boundary; extract a domain package only for genuine cross-runtime/package reuse.
@@ -45,8 +45,10 @@ route/page
 - Routes own params, layouts, SSR/RSC boundaries, and access composition.
 - Business components own form setup, loading/error wiring, navigation, and route-local sequencing through named query/cache operations.
 - Query adapters own server-state lifecycle and cache mechanics.
-- Feature APIs own endpoint paths, capability response parsing, mapping, and normalized errors.
-- Client APIs own transport, universal envelope decoding, auth/header attachment, and request outcomes.
+- Feature APIs own endpoint selection, argument mapping, and contract-to-model mapping. They run effects through the injected runner and return Promises.
+- The API runner owns the Promise boundary, failure classification into `AppError`, and one report per non-declared failure.
+- The client API is generated from the shared contract definition and owns encoding, decoding, base URL, credentials, and global retry.
+- Effect stays at this edge: the generated client, the runner, and schemas use it; query adapters, components, stores, and UI do not.
 - Presentation components receive props or form context and render.
 - Providers coordinate app-wide ports; they do not fetch and redistribute server entities.
 
@@ -60,8 +62,10 @@ Keep cross-feature infrastructure under `src/common/`:
 
 ```text
 src/common/
+  api/            # generated client service + API runner
   errors/
   query-keys/
+  toast/          # provider-neutral toast facade + adapter
   logging/
   analytics/
   runtime/
@@ -101,18 +105,21 @@ Add only when justified:
 
 Use factories for dependency-heavy or swappable infrastructure:
 
-```ts
-createAppLogger(config);
-createProductAnalytics(config);
-createClientApi({ transport, logger });
-createProfileApi({ clientApi, toAppError, logger });
+```text
+createAppLogger(config)
+createProductAnalytics(config)
+one managed runtime providing the generated client service
+makeRunApi(runtime, report)        # the API runner
+make<Feature>Api(run)
 ```
 
-The composition root owns construction order and lifecycle. Inject specific dependencies:
+Logging and analytics stay plain factories. Only the API transport is an Effect layer; the composition root is the single place that turns it into a runtime, and nothing outside it runs effects or imports the runtime.
 
-```ts
-createProfileApi({ clientApi, toAppError, logger });
-```
+The composition root owns construction order and lifecycle. Inject specific dependencies: a feature API receives the runner and nothing else by default.
+
+In the browser, `src/common/runtime/browser.ts` owns `createBrowserRuntime(...)` and a module-cached `getBrowserRuntime()`; other modules import specific accessors such as `getAppLogger`, `getProductAnalytics`, or `getUserApi`. Only that module sees the complete runtime object, the `ManagedRuntime`, and the runner. The `ManagedRuntime` builds its layer once on first use and lives for the page; call `dispose()` only at a real teardown (tests, microfrontend unmount). A feature's `api.runtime.ts` re-exports the accessor (or a `userApi` instance derived from it) as the stable mock target.
+
+Server rendering does not call the application's own HTTP API: it runs the capability in process through the server's runtime with the request's actor and seeds the cache with the same feature model. The browser `ApiClient` runtime is never constructed on the server. Create a request-scoped logger only when it captures request context. If a deployment genuinely needs server-side HTTP to a separate API origin, build a request-scoped `ApiClient` runtime that reads that request's credentials and dispose it when the request ends.
 
 Do not inject `{ runtime }` or expose `useRuntime()` as a service locator.
 
@@ -123,7 +130,7 @@ Lifetime defaults:
 - Request-contextual SSR infrastructure: one instance per request.
 - Tests: one graph per test using the same factories with fakes, spies, or no-op adapters.
 
-Never create factories for React components, Zod schemas, pure helpers, simple hooks, or immutable values.
+Never create factories for React components, schemas, pure helpers, simple hooks, or immutable values.
 
 ## Configuration Boundaries
 
@@ -131,6 +138,8 @@ Classify browser configuration by lifecycle:
 
 - `BrowserBuildConfig` is public configuration embedded into browser output by the selected build tool.
 - `BrowserRuntimeConfig` is an optional public resource loaded when dependent browser work begins; it is not an environment variable.
+
+Decode browser configuration with Effect `Schema` from an explicit object whose public variables are referenced statically by name, so the bundler can inline them. Do not use Effect `Config` or an environment `ConfigProvider` in the browser: dynamic lookup reads nothing after bundling (`Config` is the server mechanism). Activate `BrowserRuntimeConfig` only for genuinely independent delivery (for example one artifact promoted across deployments); decode it when the dependent work begins, and let a failure block only that work rather than silently falling back to build values.
 
 Executable schemas belong to the deployable application and are authoritative. `.env.example` is a checked, human- or agent-authored projection of environment-backed build fields. Validation accepts unrelated ambient variables but returns only declared normalized fields and never prints supplied values in errors.
 
@@ -142,17 +151,18 @@ Do not place live application dependencies in `BrowserBuildConfig`. Supply mutab
 
 Use this precedence:
 
-1. Wire input/response: the resolved isomorphic contract boundary (`src/lib/modules/<module>/shared/contracts/` in the single-project mapping or an activated contract package when cross-package).
+1. Wire request/response/public error: the resolved isomorphic contract boundary (the root API definition, browser-safe kernel, and `src/lib/modules/<module>/shared/contracts/` in the single-project mapping, or an activated contract package when cross-package).
 2. Cross-runtime pure rule or transform: the owning module's shared boundary, with a domain package activated only for genuine cross-runtime/package reuse.
 3. Client-only feature rule or view model: `src/features/<feature>/domain.ts` or `helpers.ts`.
 
-Shared code must remain isomorphic and side-effect free. It must not import database clients, server auth, environment access, browser globals, React, stores, or query hooks.
+Shared code must remain isomorphic and side-effect free. It may import `effect` core modules, `effect/schema`, and the definition modules of `effect/http-api`. It must not import SQL or platform packages, server services or layers, server auth, environment access, browser globals, React, stores, or query hooks. The contract schema owns wire encoding; map to a plain feature model only where the client needs one.
 
 ## Review Checklist
 
 - Every layer owns only its documented responsibility.
-- Components do not call HTTP, tRPC, or the server-state cache client directly.
-- Feature APIs implement `I<Feature>Api` and are created through `create<Feature>Api`.
+- Components do not call the API client, run effects, or use the server-state cache client directly.
+- Feature APIs are created through `make<Feature>Api(run)`, consumed through the `<Feature>Api` type, and reject only with `AppError`.
+- Query adapters and components import no Effect module.
 - The composition root is the only owner of infrastructure lifecycle.
 - No consumer receives the entire runtime container.
 - Browser build/runtime surfaces remain distinct and only activated surfaces are scaffolded.

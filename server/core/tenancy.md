@@ -20,7 +20,7 @@ Use [RBAC](./rbac.md) when membership carries roles. Use [authorization](./autho
 
 ## Isolation Contract
 
-- Authenticate at the adapter and pass a plain actor inward. Resolve the requested resource and its owning organization/scope in the service/use case; never trust a client-supplied organization-to-resource relationship.
+- Authenticate in a transport gate, which provides `CurrentActor` to the request. Resolve the requested resource and its owning organization/scope in the service/use case; never trust a client-supplied organization-to-resource relationship.
 - Require current eligible membership and a permission valid for that resource's scope. Define machine/system access explicitly rather than representing it as an ordinary user's fabricated membership.
 - Make organization/scope restrictions part of repository query inputs and affected-row conditions, including list, count, update, delete, export, background work, storage, and realtime paths. A resource ID by itself does not establish tenant access.
 - Persist relationships so a branch/resource cannot reference a parent in a different organization. Database constraints and policies enforce the application-owned isolation contract; repositories do not invent its policy.
@@ -33,7 +33,7 @@ Invitations have explicit pending and terminal outcomes, a recipient, expiry, or
 
 Removing membership removes its effective access, including narrower assignments. A membership reactivation must not silently restore old grants unless that behavior is intentional. Enforce uniqueness of eligible membership and assignment relationships; choose physical delete or lifecycle state from actual audit and provider requirements rather than mandating both.
 
-Use the [transaction contract](./transaction.md) and the selected persistence implementation for these transitions. Do not claim that a provider account operation and a local database write share one transaction.
+Use the [transaction contract](./transaction.md) and the selected persistence implementation for these transitions: one `sql.withTransaction`, or one atomic repository operation where a transaction cannot be shared. Do not claim that a provider account operation and a local database write share one transaction.
 
 ## Verification
 

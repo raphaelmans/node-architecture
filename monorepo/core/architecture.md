@@ -67,7 +67,7 @@ apps/
   <worker-app>/                 job/event transport and composition
 
 packages/
-  contracts/<module>/           serialized wire schemas
+  contracts/<module>/           contract definition: records, public errors, API group
   domain/<module>/              optional cross-runtime pure rules
   capabilities/<module>/        portable server application behavior and ports
   adapters/<module>-<provider>/ concrete infrastructure adapters
@@ -82,9 +82,9 @@ Grouping directories are not themselves packages. A build-system specialization 
 A client application is not an outer ring of the server onion. It is a separate deployable with its own client dependency stack:
 
 ```text
-view -> query/state adapter -> feature API -> client transport -> network
+view -> query/state adapter -> feature API -> generated API client -> network
 ```
 
-Client applications may consume shared wire contracts and explicitly cross-runtime domain packages. They never import server capability or infrastructure packages.
+Client applications may consume shared wire contracts and explicitly cross-runtime domain packages. They never import server capability or infrastructure packages. Because the client derives its API client from the contract definition, the contract package must stay browser-safe; see [Contract Package Contents](./package-boundaries.md#contract-package-contents).
 
 Configuration follows the same deployable ownership in both topologies. See [Environment Ownership](./environment.md) for consumer/lifecycle surfaces and task-policy separation.

@@ -6,15 +6,14 @@
     "contracts": {
       "reference": "server/skill/references/contracts.md",
       "sources": [
-        "server/core/api-contracts-zod-first.md",
+        "server/core/api-contracts-schema-first.md",
         "server/core/api-response.md",
         "server/core/endpoint-naming.md",
         "server/core/error-handling.md",
-        "server/core/zod-openapi-generation.md",
-        "server/runtimes/nodejs/libraries/openapi/README.md",
+        "server/core/openapi-generation.md",
         "monorepo/core/package-boundaries.md"
       ],
-      "fingerprint": "390e335a833dfd00676d71d9089d03f9e9f4961cd672af5d74a96533bdc64fe2"
+      "fingerprint": "6bd853616efd0b84062889f1c335425a987ab348db5b2ef0bf428b2643456045"
     },
     "data-flow": {
       "reference": "server/skill/references/data-flow.md",
@@ -25,10 +24,9 @@
         "server/core/conventions.md",
         "server/core/id-generation.md",
         "server/core/transaction.md",
-        "server/runtimes/nodejs/libraries/supabase/integration.md",
-        "server/runtimes/nodejs/libraries/trpc/integration.md"
+        "server/runtimes/nodejs/libraries/supabase/integration.md"
       ],
-      "fingerprint": "befce7f662c8467be03e3c54ccce4defb825fdd6b864c647840e01d547f2cc5e"
+      "fingerprint": "b61e4963d2cca4482013d13b3e1b26b82195a33b20736b4490b59f3c6ad37924"
     },
     "foundations": {
       "reference": "server/skill/references/foundations.md",
@@ -42,7 +40,7 @@
         "server/runtimes/README.md",
         "server/runtimes/nodejs/README.md"
       ],
-      "fingerprint": "dae2a39fb4b7c07ec1bbfff2cf3783676c2d3ec534225af5526c3b6697f5725c"
+      "fingerprint": "7c5fad55dd978db243e59d2cc3d1b1991c0e0a1bf00c28fab5aa11fd98c1f5ca"
     },
     "workspace": {
       "reference": "server/skill/references/workspace.md",
@@ -56,7 +54,7 @@
         "monorepo/core/package-boundaries.md",
         "monorepo/core/scaffolding.md"
       ],
-      "fingerprint": "aa3902c1b2f8ffc2ad8e02c3c0002b0d0c3ab8ac17ef9626249fbdfc84bcbd7a"
+      "fingerprint": "7f65208eca9ab75cf5555b7cc5ed88b777ea6a541d4866b5a6eda13718e7f335"
     },
     "operations": {
       "reference": "server/skill/references/operations.md",
@@ -65,10 +63,9 @@
         "server/core/event-patterns.md",
         "server/core/rate-limiting.md",
         "server/core/webhook/README.md",
-        "server/runtimes/nodejs/libraries/trpc/rate-limiting.md",
         "server/runtimes/nodejs/frameworks/nextjs/cron-routes.md"
       ],
-      "fingerprint": "b6b662b2942aa7565768d38eef9cd7d5300267f102ef6a05115a1353c1e32b52"
+      "fingerprint": "c5851eb7b1a9d88c081955a961c2b03461efdbad31dae9378e496efdee244b53"
     },
     "runtimes": {
       "reference": "server/skill/references/runtimes.md",
@@ -78,23 +75,12 @@
         "server/runtimes/README.md",
         "server/runtimes/nodejs/README.md",
         "server/runtimes/nodejs/libraries/README.md",
+        "server/runtimes/nodejs/libraries/effect-platform/README.md",
         "server/runtimes/nodejs/libraries/better-auth/README.md",
-        "server/runtimes/nodejs/libraries/openapi/README.md",
-        "server/runtimes/nodejs/libraries/openapi/parity-testing.md",
-        "server/runtimes/nodejs/libraries/pino/README.md",
         "server/runtimes/nodejs/libraries/supabase/README.md",
         "server/runtimes/nodejs/libraries/supabase/auth.md",
         "server/runtimes/nodejs/libraries/supabase/integration.md",
-        "server/runtimes/nodejs/libraries/trpc/authentication.md",
-        "server/runtimes/nodejs/libraries/trpc/integration.md",
-        "server/runtimes/nodejs/libraries/trpc/rate-limiting.md",
         "server/runtimes/nodejs/frameworks/README.md",
-        "server/runtimes/nodejs/frameworks/express/README.md",
-        "server/runtimes/nodejs/frameworks/express/scaffolding.md",
-        "server/runtimes/nodejs/frameworks/hono/README.md",
-        "server/runtimes/nodejs/frameworks/hono/scaffolding.md",
-        "server/runtimes/nodejs/frameworks/nestjs/README.md",
-        "server/runtimes/nodejs/frameworks/nestjs/configuration.md",
         "server/runtimes/nodejs/frameworks/nextjs/README.md",
         "server/runtimes/nodejs/frameworks/nextjs/caching-revalidation.md",
         "server/runtimes/nodejs/frameworks/nextjs/cron-routes.md",
@@ -106,14 +92,14 @@
         "server/runtimes/nodejs/frameworks/nextjs/scaffolding.md",
         "server/runtimes/nodejs/scaffolding.md"
       ],
-      "fingerprint": "77905a8eabfd85e4a3bfd5f12604d4a5a9ba46219c1fd9c06df2df473ca0a551"
+      "fingerprint": "a83f05aa76909d689593426b7681a747e8f594501bd1b7af736ed99f74339ad0"
     },
     "scaffolding": {
       "reference": "server/skill/references/scaffolding.md",
       "sources": [
         "server/README.md",
         "server/core/README.md",
-        "server/core/api-contracts-zod-first.md",
+        "server/core/api-contracts-schema-first.md",
         "server/core/api-response.md",
         "server/core/controllers.md",
         "server/core/configuration.md",
@@ -122,9 +108,11 @@
         "server/core/observability.md",
         "server/core/scaffolding.md",
         "server/core/testing-service-layer.md",
-        "server/core/transaction.md"
+        "server/core/transaction.md",
+        "server/runtimes/nodejs/scaffolding.md",
+        "server/runtimes/nodejs/frameworks/nextjs/scaffolding.md"
       ],
-      "fingerprint": "86160b3d2a80ca3650b7bbfcfb165f8c54921bc088cf6d197262ba8452eaf9f8"
+      "fingerprint": "41311615b7412e670b9ddaf3e0865c252a4c9d5b20feed5f5237c1457d582fa3"
     },
     "security": {
       "reference": "server/skill/references/security.md",
@@ -135,12 +123,10 @@
         "server/runtimes/nodejs/libraries/supabase/README.md",
         "server/runtimes/nodejs/libraries/supabase/auth.md",
         "server/runtimes/nodejs/libraries/supabase/integration.md",
-        "server/runtimes/nodejs/libraries/trpc/authentication.md",
-        "server/runtimes/nodejs/libraries/trpc/rate-limiting.md",
         "server/runtimes/nodejs/frameworks/nextjs/formdata-transport.md",
         "server/runtimes/nodejs/frameworks/nextjs/next-config-security.md"
       ],
-      "fingerprint": "322ab6f9c5b509f94181030f7c69f1d71894e0f666d5c6895f30d485ca795537"
+      "fingerprint": "66cdc50830c3888a37c640170f9025263d85bd8ec0eccc094b7a335177579732"
     },
     "telemetry": {
       "reference": "server/skill/references/telemetry.md",
@@ -148,32 +134,22 @@
         "server/core/event-patterns.md",
         "server/core/logging.md",
         "server/core/observability.md",
-        "server/core/product-analytics.md",
-        "server/runtimes/nodejs/libraries/pino/README.md"
+        "server/core/product-analytics.md"
       ],
-      "fingerprint": "f39da62a8b2656811b2765b43d2a7067719847582924145ff66d8c18c826fc16"
+      "fingerprint": "a67a9f282a71455267a5c3e9d461d8291dafa85b21b2bfae10e576c8cd21ef60"
     },
     "testing": {
       "reference": "server/skill/references/testing.md",
       "sources": [
         "server/core/testing-service-layer.md",
         "server/core/transaction.md",
+        "server/core/async-jobs-outbox.md",
         "server/runtimes/nodejs/libraries/better-auth/README.md",
         "server/core/webhook/testing/README.md",
         "server/core/webhook/testing/testing-checklist.md",
-        "server/core/webhook/testing/testing-contract-and-regression.md",
-        "server/core/webhook/testing/testing-routing-and-business-logic.md",
-        "server/core/webhook/testing/testing-schema-validation.md",
-        "server/core/webhook/testing/testing-test-doubles.md",
-        "server/core/webhook/testing/testing-vendor-simulator.md",
-        "server/runtimes/nodejs/libraries/openapi/README.md",
-        "server/runtimes/nodejs/libraries/openapi/parity-testing.md",
-        "server/runtimes/nodejs/libraries/trpc/integration.md",
-        "server/runtimes/nodejs/libraries/trpc/rate-limiting.md",
-        "server/runtimes/nodejs/frameworks/express/README.md",
-        "server/runtimes/nodejs/frameworks/hono/README.md"
+        "server/core/webhook/testing/testing-vendor-simulator.md"
       ],
-      "fingerprint": "f80eabafb5578a72e7f5ca478aefe13c53795d3d2c9f76a9d23dfa4071b2765a"
+      "fingerprint": "3b79a264f12e8b01d3f84700bb04c53027a4b08ac224e9a9f989591eb242f781"
     }
   },
   "leaves": {
@@ -187,7 +163,7 @@
         "server/runtimes/nodejs/libraries/better-auth/README.md",
         "server/core/controllers.md"
       ],
-      "fingerprint": "6c578816211e347949e9159de2910bb6863774df7b22f5eb79422855f97802f9"
+      "fingerprint": "f800e9dfc16b54c6a2b2bb09067273e58782d60c4e35ae455dacf9624e0005be"
     },
     "foundations/tenancy": {
       "parents": [
@@ -197,7 +173,7 @@
       "sources": [
         "server/core/tenancy.md"
       ],
-      "fingerprint": "30c38c2885942568278f6f831f052d08ad7ba081705e642411117bcd00a06211"
+      "fingerprint": "e8fa1a3b926a508a0ca6d2041c3e9831784943b024511af1ab70945b7ff07df6"
     },
     "security/authorization": {
       "parents": [
@@ -207,7 +183,7 @@
       "sources": [
         "server/core/authorization.md"
       ],
-      "fingerprint": "7f55ed97a170e063599a2159df61f2952ab24737c645188a81879e1f58661f1c"
+      "fingerprint": "2311a407ec55a97173b9bc271baf6235e7f6eb78c8f2da2f94ce236886eb9b5c"
     },
     "security/rbac": {
       "parents": [
@@ -217,19 +193,7 @@
       "sources": [
         "server/core/rbac.md"
       ],
-      "fingerprint": "f64cb4be8b8537828e5cbd940f84af9205dfcbac98c2dc41bb85a75477ec7ece"
-    },
-    "runtimes/drizzle": {
-      "parents": [
-        "runtimes",
-        "data-flow"
-      ],
-      "reference": "server/skill/references/runtimes/drizzle.md",
-      "sources": [
-        "server/runtimes/nodejs/libraries/drizzle/README.md",
-        "server/core/transaction.md"
-      ],
-      "fingerprint": "cea964cfbf5e1570e31813ad31465f82e6b2c6438418c258b81d33db4e4cb5e6"
+      "fingerprint": "ef1e990f8214f8e19ed23945e2f5824b8c267d9c646abfba0d80acd5f5b35179"
     },
     "runtimes/supabase": {
       "parents": [
@@ -240,9 +204,11 @@
       "reference": "server/skill/references/runtimes/supabase.md",
       "sources": [
         "server/runtimes/nodejs/libraries/supabase/data-access.md",
-        "server/runtimes/nodejs/libraries/supabase/README.md"
+        "server/runtimes/nodejs/libraries/supabase/README.md",
+        "server/runtimes/nodejs/libraries/supabase/auth.md",
+        "server/runtimes/nodejs/libraries/supabase/integration.md"
       ],
-      "fingerprint": "4f470b954850d7317ef0c1e95043e23989094699d4bfc4c15f57de5b49ce72cf"
+      "fingerprint": "57073d35746e47e694e3308a7f176e7818eab7545956334d75640dfa590756b8"
     },
     "operations/ai-boundaries": {
       "parents": [
@@ -253,30 +219,43 @@
       "sources": [
         "server/core/ai-boundaries.md"
       ],
-      "fingerprint": "e7d05720b402505b2c3570e67a492ba8f64f217943e0bda71e670df699ed7c9c"
+      "fingerprint": "f1b9e02c2396472e7a2e90a569769d58c2376b903ccffc18b7241d983adbf0c4"
     },
-    "runtimes/ai-sdk": {
+    "runtimes/effect-sql": {
       "parents": [
-        "runtimes"
+        "runtimes",
+        "data-flow"
       ],
-      "reference": "server/skill/references/runtimes/ai-sdk.md",
+      "reference": "server/skill/references/runtimes/effect-sql.md",
       "sources": [
-        "server/runtimes/nodejs/libraries/ai-sdk/README.md",
-        "server/core/ai-boundaries.md"
+        "server/runtimes/nodejs/libraries/effect-sql/README.md",
+        "server/core/transaction.md"
       ],
-      "fingerprint": "47b09709d31381ebf9c83712ca147186c0ff77aad9784553921f92123bacc728"
+      "fingerprint": "ca3b7c1ddfbf9273dfb5a0f178a499e401615cba314690362d23f70907a0a58f"
     },
-    "runtimes/mastra": {
+    "runtimes/effect-ai": {
       "parents": [
         "runtimes",
         "operations"
       ],
-      "reference": "server/skill/references/runtimes/mastra.md",
+      "reference": "server/skill/references/runtimes/effect-ai.md",
       "sources": [
-        "server/runtimes/nodejs/libraries/mastra/README.md",
+        "server/runtimes/nodejs/libraries/effect-ai/README.md",
         "server/core/ai-boundaries.md"
       ],
-      "fingerprint": "0c5f3644663cd1a8801d14b800d730c72098343e334ec50bd0e1244eb6e4aa3a"
+      "fingerprint": "df47cf5d2d209c187696d93af1907839c489af8f07ae774088fd1feba730dfca"
+    },
+    "runtimes/effect-workflow": {
+      "parents": [
+        "runtimes",
+        "operations"
+      ],
+      "reference": "server/skill/references/runtimes/effect-workflow.md",
+      "sources": [
+        "server/runtimes/nodejs/libraries/effect-workflow/README.md",
+        "server/core/ai-boundaries.md"
+      ],
+      "fingerprint": "efd4a0ac27d36809dd31511fe3c43485c32da78c14521ea07449f67ea9972a81"
     }
   }
 }

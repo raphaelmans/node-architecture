@@ -1,6 +1,6 @@
 # Node.js Server Local Development
 
-Apply the [local development contract](../../core/local-development.md) and [Portless integration](../../tools/portless/README.md) to Express, Hono on Node.js, and other Node.js HTTP servers. Inspect the real executable entrypoint, runner/watch command, HTTP adapter, environment boundary, listener, and shutdown handling before changing startup.
+Apply the [local development contract](../../core/local-development.md) and [Portless integration](../../tools/portless/README.md) to an Effect HTTP server on Node.js and other Node.js HTTP servers. Inspect the real executable entrypoint, runner/watch command, HTTP adapter, environment boundary, listener, and shutdown handling before changing startup.
 
 ## Listening Boundary
 
@@ -10,11 +10,10 @@ Validate the port as a usable TCP port and bind the local child listener to an a
 
 | Server | Evidence to resolve |
 | --- | --- |
-| Express | Trace bootstrap to the actual listener, including a separately created HTTP/HTTPS server; pass the existing validated host/port configuration there. Resolve the installed major's [Express API](https://expressjs.com/en/api.html) and [Node.js HTTP documentation](https://nodejs.org/api/http.html). |
-| Hono on Node.js | Inspect the installed Node adapter and its server options; Hono routing alone does not establish a listener. Use the [Hono Node.js guide](https://hono.dev/docs/getting-started/nodejs) and [Node adapter source](https://github.com/honojs/node-server) matching the selected version. |
+| Effect HTTP server | Trace the composition root to the layer that creates the Node HTTP server and confirm its port comes from the validated server runtime configuration, not a literal. The server listens when that layer is launched; defining routes alone does not establish a listener. Resolve the listen options from the installed Effect and Node platform package versions and the [Node.js HTTP documentation](https://nodejs.org/api/http.html). See [Effect Platform](../../../server/runtimes/nodejs/libraries/effect-platform/README.md). |
 | Other Node.js HTTP servers | Find the server/adapter's official listen, environment, watch, and shutdown documentation. Verify actual host/port consumption and protocol compatibility before claiming support. |
 
-Preserve the existing runner, compilation and watch pipeline, and graceful shutdown. Ensure restart keeps the assigned listener configuration and stopping dev leaves no orphan listener. Workers without an HTTP endpoint retain ordinary process orchestration and receive no invented hostname.
+Preserve the existing runner, compilation and watch pipeline, and graceful shutdown. An Effect server launched through the Node runtime entrypoint releases its layers on termination signals; do not add a second signal handler that exits first. Ensure restart keeps the assigned listener configuration and stopping dev leaves no orphan listener. Workers without an HTTP endpoint retain ordinary process orchestration and receive no invented hostname.
 
 ## Origins and Verification
 

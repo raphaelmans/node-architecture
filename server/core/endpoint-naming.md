@@ -1,85 +1,85 @@
-# Endpoint Naming (tRPC + OpenAPI)
+# Endpoint Naming
 
-> Naming rules for procedure/endpoint clarity and migration-safe mapping.
+> One name per operation. The group and endpoint names in the `HttpApi` definition become the client method, the OpenAPI operation id, the controller method, and the span name.
 
-## Goal
+## Canonical Identity
 
-Keep naming predictable across transports so migrations do not rename business capabilities.
+An operation's identity is `<group>.<endpoint>`, for example `users.getById`.
 
-## Naming Policy
+| Derived from the definition | Result for `HttpApiGroup.make("users")` + `HttpApiEndpoint.get("getById", "/:id")` with `.prefix("/users")` |
+| --- | --- |
+| Generated client method | `client.users.getById({ params: { id } })` |
+| OpenAPI `operationId` | `users.getById` |
+| HTTP method and path | `GET /users/{id}` |
+| Handler key | `handlers.handleAll({ getById: ... })` |
 
-- Business capability name is canonical (for example `profile.create`, `profile.update`)
-- tRPC and OpenAPI names map to the same capability
-- Favor explicit action names over vague verbs
+Named by convention to match:
 
-## tRPC Naming
+| Artifact | Name |
+| --- | --- |
+| Controller method | `UserController.get` / `getById` |
+| Span | `UserController.getById` (`Effect.fn` name) |
+| Client query key | `["users", "getById", id]` |
 
-Use namespaced procedure names by module.
+Renaming a group or endpoint changes the generated client and the operation id. Treat it as a contract change.
 
-- Router namespace: `<module>`
-- Procedure: `<action>`
-- Combined capability identity: `<module>.<action>`
+## Group Names
 
-Examples:
+- One group per module, named as the plural resource: `users`, `orders`, `invitations`.
+- Lower camel case, no verbs, no version numbers.
+- A module with a distinct admin or internal surface uses a second group (`usersAdmin`) with its own middleware, not flags on the first.
+- A group marked `topLevel` puts its endpoints on the client root (`client.health()`), and its operation ids drop the group prefix. Reserve it for a small system group.
 
-- `profile.getById`
-- `profile.list`
-- `profile.create`
-- `profile.update`
+## Endpoint Names
 
-## OpenAPI Naming
+Lower camel case verbs describing the operation, not the HTTP method.
 
-Use resource-oriented paths and standard HTTP methods.
-
-- Collection create: `POST /profiles`
-- Single get: `GET /profiles/{profileId}`
-- Update: `PATCH /profiles/{profileId}`
-- List/filter: `GET /profiles`
-
-Operation IDs should map cleanly to capability names.
-
-Examples:
-
-- `operationId: profileCreate`
-- `operationId: profileGetById`
-- `operationId: profileUpdate`
-
-## Capability Mapping Table
-
-| Capability | tRPC | OpenAPI |
+| Operation | Endpoint name | Method and path |
 | --- | --- | --- |
-| Create profile | `profile.create` | `POST /profiles` (`profileCreate`) |
-| Get profile | `profile.getById` | `GET /profiles/{profileId}` (`profileGetById`) |
-| Update profile | `profile.update` | `PATCH /profiles/{profileId}` (`profileUpdate`) |
+| List or search a collection | `list` | `GET /users` |
+| Fetch one | `getById` (or `getBy<Key>`) | `GET /users/:id` |
+| Create | `create` | `POST /users` |
+| Partial update | `update` | `PATCH /users/:id` |
+| Replace | `replace` | `PUT /users/:id` |
+| Delete | `remove` | `DELETE /users/:id` |
+| Domain action on one resource | The domain verb: `archive`, `approve`, `resendInvitation` | `POST /users/:id/archive` |
+| Current actor's resource | `me`, `listMine` | `GET /users/me` |
 
-## Orchestration Rule Example (Profile)
+- Prefer an explicit domain verb over a generic `update` when the operation has its own rule, authorization, or side effect.
+- Queries are `GET` and never change state. Commands are `POST`, `PATCH`, `PUT`, or `DELETE`. This is the command/query split the client relies on for caching.
+- Avoid vague names: `handle`, `process`, `do`, `manage`, `data`.
 
-Create profile requires user identity enrichment via another service, so it uses a use case.
+## Paths
+
+- Plural, lower-case, hyphenated resource segments: `/purchase-orders`.
+- Set the resource prefix once on the group with `.prefix("/users")`; endpoint paths are relative to it.
+- Path parameters are named for what they identify (`:id` within a single-resource group, `:orderId` when nested) and decoded through the branded id schema.
+- Nest only for true ownership and at most one level: `/organizations/:organizationId/members`. Otherwise filter with a query parameter.
+- Actions that are not CRUD are a `POST` to a verb sub-path of the resource.
+- Version, when needed, with a prefix on the root API or a new group, not per endpoint.
+
+## Choosing Service or Use Case Does Not Change the Name
+
+The name describes the operation, not its implementation.
 
 ```text
-Create Profile (complex orchestration)
+profiles.create   handler -> ProfileController.create -> CreateProfile use case
+                                                           ├─ UserService
+                                                           └─ ProfileService -> ProfileRepository
 
-transport adapter (tRPC or OpenAPI)
-  -> CreateProfileController
-    -> CreateProfileUseCase
-      -> UserService (resolve/validate user.userId)
-      -> ProfileService
-          -> ProfileRepository
+profiles.update   handler -> ProfileController.update -> ProfileService -> ProfileRepository
 ```
 
-Update profile is a single-service write, so its controller can call the service directly.
+## Checklist
 
-```text
-Update Profile (single-service write)
-
-transport adapter (tRPC or OpenAPI)
-  -> UpdateProfileController
-    -> ProfileService
-      -> ProfileRepository
-```
+- [ ] Group is the plural resource; endpoint is a camel-case operation verb
+- [ ] Controller method, span name, and client query key use the same operation name
+- [ ] Reads are `GET`; state changes are not
+- [ ] Domain actions use a domain verb and a verb sub-path
+- [ ] Resource prefix is set once on the group
+- [ ] No rename of a shipped group or endpoint without treating it as a breaking change
 
 ## References
 
-- OpenAPI Specification: https://spec.openapis.org/oas/latest.html
-- Operation Object: https://spec.openapis.org/oas/latest.html#operation-object
-- Paths Object: https://spec.openapis.org/oas/latest.html#paths-object
+- [API Contracts (Schema-First)](./api-contracts-schema-first.md)
+- [OpenAPI Operation Object](https://spec.openapis.org/oas/latest.html#operation-object)

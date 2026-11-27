@@ -5,6 +5,8 @@ description: Apply this repository's client architecture when designing, explain
 
 # Client Architecture
 
+This skill targets clients of an Effect-based API. On this branch the server publishes one contract definition built from Effect `Schema`; the client generates its API client from that definition, validates with `Schema`, and normalizes failures to `AppError` once per execution path, at the runner that forms its Promise boundary. Effect does not replace React, Next.js, TanStack Query, React Hook Form, Zustand, nuqs, or shadcn. A repository whose API is not Effect-based needs the `main`-branch skill instead.
+
 For Next.js local startup, Portless setup, or worktree origins, select `nextjs` and coordinate with installed `$development` when available.
 
 Route client work through modular architecture slices. Load only the references required by the task, compose multiple slices when concerns cross boundaries, and preserve the user's requested operation: explanation, diagnosis, review, planning, or implementation.
@@ -18,7 +20,8 @@ Route client work through modular architecture slices. Load only the references 
 5. Inspect existing project conventions and dependencies. Apply framework or vendor guidance only when that technology is present or explicitly requested.
 6. For version-sensitive framework, dependency, configuration, lifecycle, module-format, build, or deployment decisions, retrieve current version-applicable primary documentation before acting. Retain named libraries and official links when they clarify a supported specialization, its role, rationale, or selection criteria. Treat vendor API symbols, framework-owned filenames, configuration keys, flags, version thresholds, deprecations, and migration recipes as version-sensitive even when repository examples or training data state them confidently; detect the installed version and derive the exact implementation at execution time.
 7. If the detected stack has no named slice, apply core guidance and derive the integration from repository evidence and official stack resources; do not reject it merely because it is unlisted.
-8. For implementation, verify the result at the narrowest meaningful boundary and report unrelated drift without changing it.
+8. Resolve exact Effect APIs from the installed version: read the package's bundled `node_modules/effect/AGENTS.md` and type declarations before writing Effect code. Several Effect modules this architecture uses are marked unstable and may change in a minor release; do not rely on memory or on signatures quoted in older guides.
+9. For implementation, verify the result at the narrowest meaningful boundary and report unrelated drift without changing it.
 
 ## Route Slices
 
@@ -27,13 +30,13 @@ Route client work through modular architecture slices. Load only the references 
 | `scaffolding` | `$client scaffold`, repository preflight, missing infrastructure, dependency approval, feature-operation generation | [references/scaffolding.md](references/scaffolding.md) |
 | `foundations` | boundaries, folders, composition roots, configuration surfaces, factories, feature structure, domain placement | [references/foundations.md](references/foundations.md) |
 | `workspace` | single-project/monorepo topology, client app ownership, shared packages, or cross-package coordination | [references/workspace.md](references/workspace.md) |
-| `contracts` | Zod wire contracts, validation, DTO mapping, `AppError`, safe error UX | [references/contracts.md](references/contracts.md) |
-| `data-flow` | `clientApi`, `featureApi`, query adapters, TanStack Query, query keys, HTTP, tRPC | [references/data-flow.md](references/data-flow.md) |
+| `contracts` | shared contract definition, Effect `Schema` validation, form schemas, feature-model mapping, `AppError`, safe error UX | [references/contracts.md](references/contracts.md) |
+| `data-flow` | generated `clientApi`, API runner, `featureApi`, query adapters, TanStack Query, query keys | [references/data-flow.md](references/data-flow.md) |
 | `state-realtime` | state ownership, Zustand, URL state, cache patches, subscriptions, reconnection | [references/state-realtime.md](references/state-realtime.md) |
 | `telemetry` | `AppLogger`, `debug`, Sentry, product analytics, consent, correlation | [references/telemetry.md](references/telemetry.md) |
 | `testing` | test placement, doubles, Vitest, hook/API/factory/telemetry tests | [references/testing.md](references/testing.md) |
 | `react` | React composition, hooks, forms, presentation boundaries, UI and toast facades | [references/react.md](references/react.md) |
-| `nextjs` | App Router, SSR/RSC, params, environment, tRPC/Ky adapters, Next.js tests | [references/nextjs.md](references/nextjs.md) |
+| `nextjs` | App Router, SSR/RSC, params, environment, API client runtime, in-process server prefetch, hydration, Next.js tests | [references/nextjs.md](references/nextjs.md) |
 
 ## Convention Leaves
 
@@ -72,12 +75,14 @@ When invoked as `$client scaffold`, read `scaffolding` first, then every archite
 
 ## Preserve These Invariants
 
-- Use `components -> query adapter -> featureApi -> clientApi -> network` for application requests; typed results return in reverse. Selected native auth SDKs may implement an auth-specific transport, and reactive session hooks stay behind app-facing integration hooks. Preserve native auth protocols without exposing providers to presentation components or duplicating session-state ownership.
+- Use `components -> query adapter -> featureApi -> clientApi -> network` for application requests; typed results return in reverse. `clientApi` is generated from the shared contract definition, and Effect stays below one Promise boundary: query adapters and components import no Effect module. Selected native auth SDKs may implement an auth-specific transport, and reactive session hooks stay behind app-facing integration hooks. Preserve native auth protocols without exposing providers to presentation components or duplicating session-state ownership.
 - Keep presentation components render-only. Business components coordinate UI flows but do not own transport or concrete cache mechanics.
-- Define one shared Zod request/response contract under the topology's resolved isomorphic contract boundary. Do not duplicate wire DTOs or import it from a server application package.
-- Normalize provider errors once to `AppError`. Preserve only user-safe messages and assign one operational reporting owner per failure.
+- Import the one shared contract definition (Effect `Schema` records, payloads, public errors, endpoint groups) from the topology's resolved isomorphic contract boundary. Do not duplicate wire types, add a second schema library, hand-parse API responses, or import contracts from a server application package.
+- Normalize every failed API call once per path, at its runner, to `AppError`: the API runner in the browser and the server's in-process runner for server rendering and actions, both through the same `toAppError`. Branch on its `_tag` (the server's stable tag for declared errors) or coarse `kind`. Preserve only user-safe messages, report non-declared failures once, and do not report declared errors.
 - Keep server state in TanStack Query, client coordination state in an appropriate store, shareable state in the URL, and local ephemeral state in the component.
-- Use factories for dependency-heavy infrastructure and assemble it in one composition root. Inject specific ports, never the complete runtime container.
+- Use factories for dependency-heavy infrastructure and assemble it in one composition root, which also owns the single managed runtime and API runner. Inject specific ports, never the complete runtime container.
+- Use plain feature-owned query keys and plain serializable values in the cache; decoded Effect values do not cross hydration, storage, or key boundaries.
+- On a server-rendering metaframework, prefetch in process through the server's runtime and controller rather than calling the application's own API over HTTP.
 - Keep `BrowserBuildConfig` limited to public build values and separate from live runtime dependencies and opt-in `BrowserRuntimeConfig`; executable schemas are deployable-owned and external names stop at composition.
 - Keep `AppLogger` operational diagnostics separate from typed `ProductAnalytics` behavioral events. Never thread telemetry metadata through business DTOs.
 - Keep tests under a mirrored `src/__tests__/` tree and test each layer through its public boundary.

@@ -1,54 +1,45 @@
 # Node.js Runtime Documentation
 
-For Express, Hono, or other Node.js HTTP server startup, use [Node.js Local Development](../../../development/runtimes/nodejs/README.md). It coordinates assigned listener configuration, optional self-origins, and same-checkout frontend/API targets while preserving server architecture ownership.
-
-Node.js runtime-specific documentation layered on top of `server/core/`.
-
-Node.js supplies the concrete execution environment for async observability context, database clients, logger adapters, and transport libraries. It inherits the layer boundaries, contracts, error kinds, transaction rules, and DI rules from [Core](../../core/README.md).
+Node.js mapping of the Effect-native [core](../../core/README.md). For local startup and origins, use [Node.js Local Development](../../../development/runtimes/nodejs/README.md).
 
 ```text
-Next.js / Express / Hono / tRPC / OpenAPI adapter
-          ↓
-module-owned framework-neutral controller
-          ↓
-use case OR service
+HTTP request
+  -> NodeHttpServer (or a host framework's web handler)
+  -> HttpApi routes: decode, transport gates
+  -> handler -> controller -> use case OR service -> repository port
 
-kernel/application ports
-          ↑ implemented by
-Node.js infrastructure and vendor adapters
+repository ports and provider services
+  ↑ provided by Node.js infrastructure layers (SqlClient, HttpClient, vendor SDKs)
 ```
 
-No Node.js adapter may be imported by client code or by browser-safe shared contracts.
+No Node.js layer may be imported by client code or by browser-safe shared contracts.
 
 ## Scaffolding
 
-- [Node.js Scaffolding](./scaffolding.md) implements the runtime-agnostic core contract for existing Node.js repositories.
-- Its Next.js, Express, and Hono adapter guides are known specializations, not an allowlist.
+- [Node.js Scaffolding](./scaffolding.md) implements the core scaffolding contract for a Node.js repository.
 
 ## Libraries
 
 - [Libraries Index](./libraries/README.md)
-- [tRPC Integration](./libraries/trpc/integration.md)
-- [OpenAPI Integration](./libraries/openapi/README.md)
-- [OpenAPI Parity Testing](./libraries/openapi/parity-testing.md)
-- [Pino Logger Adapter](./libraries/pino/README.md)
-- [tRPC Rate Limiting](./libraries/trpc/rate-limiting.md)
-- [tRPC Authentication](./libraries/trpc/authentication.md)
+- [Effect Platform](./libraries/effect-platform/README.md): serving, process lifecycle, web handler, managed runtime, outbound HTTP
+- [Effect SQL](./libraries/effect-sql/README.md): PostgreSQL client, migrations, repositories
+- [Effect AI](./libraries/effect-ai/README.md): model gateway providers, toolkits, MCP
+- [Effect Workflow](./libraries/effect-workflow/README.md): durable workflows and the cluster engine
+- [Better Auth](./libraries/better-auth/README.md)
 - [Supabase](./libraries/supabase/README.md)
 
-## Framework Adapters
+## Hosts
 
-- [Framework Adapter Index](./frameworks/README.md)
+- [Host Index](./frameworks/README.md)
 - [Next.js](./frameworks/nextjs/README.md)
-- [Express](./frameworks/express/README.md)
-- [Hono](./frameworks/hono/README.md)
-- [NestJS](./frameworks/nestjs/README.md)
+
+A standalone API needs no host framework: [Effect Platform](./libraries/effect-platform/README.md) serves it directly.
 
 ## Runtime Checklist
 
-- Concrete adapters implement kernel/application ports.
-- Public framework adapters resolve and call one framework-neutral controller.
-- Request observability scope is established before application code.
-- `TransactionContext` remains database-only.
-- Transport errors are derived centrally from `AppError.kind`.
-- Composition roots/factories are the only cross-layer construction points.
+- Platform and vendor packages are imported only by infrastructure layers and the composition root.
+- The composition root compiles with no open requirements.
+- Configuration is materialized once, before the server listens.
+- Every resource is acquired in a layer and released by its scope.
+- Application code contains no `Effect.run*` call; effects run at the entrypoint, in the shared `ManagedRuntime`, or in tests.
+- Public failures come only from errors declared on the contract.

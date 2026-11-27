@@ -1,593 +1,265 @@
 # Webhook Architecture
 
-> Architecture for handling inbound webhooks from external providers.
+> Inbound webhooks from external providers: verify first, decode with `Schema`, enter application code through a controller, and make every delivery safe to repeat.
 
 ## Principles
 
-- Centralized webhook module for all providers
-- Signature verification before processing
-- Zod validation for payload schemas
-- Idempotency via domain logic (no dedicated webhook table)
-- Standard API response envelope
-- Comprehensive logging for debugging
-- Provider handlers are specialized framework-neutral controllers and always delegate to one use case
+- One `webhooks` module, one sub-folder per provider.
+- Verify the signature against the **raw body** before decoding anything.
+- Decode vendor payloads with `Schema`; model only the fields the application uses.
+- Idempotency is an atomic database guard keyed on the provider's stable identifier.
+- The provider controller maps an event to a command and calls one use case.
+- The response tells the vendor whether to retry; nothing else.
 
-## Testing Guides
+Testing: [Webhook Testing](./testing/README.md).
 
-| Document | Description |
+## Transport Choice
+
+A webhook is a [foreign-protocol route](../controllers.md#entrypoint-kinds): a provider's protocol, not an application-owned contract. The vendor defines the payload, headers, and retry behavior, and most signature schemes sign the exact request bytes.
+
+| Situation | Transport |
 | --- | --- |
-| [Testing Index](./testing/README.md) | Testing strategy + index |
-| [Test Doubles](./testing/testing-test-doubles.md) | Stub/mock/spy/fake/simulator definitions |
-| [Vendor Simulator](./testing/testing-vendor-simulator.md) | Emulator patterns and scenarios |
-| [Schema Validation](./testing/testing-schema-validation.md) | Zod + fixtures + payload drift |
-| [Routing + Business Logic](./testing/testing-routing-and-business-logic.md) | Handler registry, mapping, idempotency |
-| [Contract + Regression](./testing/testing-contract-and-regression.md) | Fixture suite + versioning vendor changes |
-| [Testing Checklist](./testing/testing-checklist.md) | CTO/product-ready checklist |
+| Signature covers the raw body (Stripe, GitHub, Svix-style) | A raw `HttpRouter` route mounted beside the `HttpApi` routes. Default |
+| Authentication is a shared-secret header or bearer token and the body needs no byte-exact verification | An `HttpApiEndpoint` in a `webhooks` group with a verification middleware |
+
+Do not add vendor webhooks to the generated first-party client or let the `HttpApi` decoder parse the body before verification. A raw route does not appear in the OpenAPI document; that is correct for an endpoint only the vendor calls.
 
 ## Folder Structure
 
+```text
+src/lib/modules/webhooks/
+├─ stripe/
+│  ├─ stripe.events.ts        # Schema per supported event + union
+│  ├─ stripe.verifier.ts      # StripeVerifier service: signature check
+│  ├─ stripe.controller.ts    # Event -> command -> one use case
+│  └─ stripe.route.ts         # HttpRouter route
+├─ <provider>/...
+└─ webhooks.layer.ts          # Merges provider routes and their dependencies
 ```
-src/
-├─ app/api/webhooks/stripe/route.ts   # Next.js adapter; Express/Hono use routes/
-└─ lib/modules/
-   └─ webhooks/
-      ├─ stripe/
-      │  ├─ stripe.validator.ts       # Signature verification
-      │  ├─ stripe.schemas.ts         # Zod schemas per event type
-      │  └─ handlers/                 # Specialized inbound controllers
-      │     ├─ index.ts               # Handler registry
-      │     ├─ invoice-paid.handler.ts
-      │     └─ subscription-updated.handler.ts
-      │
-      ├─ clerk/
-      │  ├─ clerk.validator.ts
-      │  ├─ clerk.schemas.ts
-      │  └─ handlers/
-      │     └─ user-created.handler.ts
-      │
-      └─ shared/
-         ├─ webhook.schemas.ts        # Payload schema
-         ├─ webhook.errors.ts         # Webhook-specific errors
-         └─ webhook-log-fields.ts     # Structured log fields
-```
+
+Use cases and idempotent writes live in the domain module that owns the data (`modules/billing`), not in `webhooks`.
 
 ## Request Flow
 
-```
-Webhook Route (HTTP endpoint)
-  → Verify signature (provider SDK)
-  → Parse base event (Zod)
-  → Route by event.type
-  → Framework-neutral provider handler/controller
-      → Validate specific payload (Zod)
-      → Map provider event to command
-      → Call one Use Case
-  → Return envelope response
+```text
+POST /webhooks/<provider>
+  read raw body
+  verify signature (provider verifier service)          -> 401 on failure
+  decode base event { id, type }                        -> 400 on failure
+  unsupported type                                      -> 200 processed:false
+  decode the event's schema                             -> 400 on failure
+  provider controller -> one use case (atomic, idempotent)
+  200 { received, eventId, processed }
+  defect                                                -> 500, vendor retries
 ```
 
-## Response Structure
-
-### Success Response
+## Route
 
 ```typescript
-{
-  data: {
-    received: true,
-    eventId: string,
-    processed: boolean,   // false for a duplicate or unsupported event type
-  }
-}
-```
+// modules/webhooks/stripe/stripe.route.ts
+import { Effect, Option, Schema } from "effect"
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { APP_ATTRIBUTES } from "@/shared/infra/observability"
+import { CurrentActor } from "@/shared/kernel/actor"
+import { BaseEvent, StripeEvent, supportedTypes } from "./stripe.events"
+import { StripeVerifier } from "./stripe.verifier"
+import { StripeWebhookController } from "./stripe.controller"
 
-**Examples:**
+const parseBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
+const decodeBase = Schema.decodeUnknownEffect(BaseEvent)
+const decodeEvent = Schema.decodeUnknownEffect(StripeEvent)
 
-```json
-// Processed
-{
-  "data": {
-    "received": true,
-    "eventId": "evt_1234",
-    "processed": true
-  }
-}
+export const StripeWebhookRoute = HttpRouter.use(Effect.fn(function*(router) {
+  const verifier = yield* StripeVerifier
+  const controller = yield* StripeWebhookController
 
-// Skipped (idempotency)
-{
-  "data": {
-    "received": true,
-    "eventId": "evt_1234",
-    "processed": false
-  }
-}
-```
-
-### Error Response
-
-```json
-{
-  "code": "WEBHOOK_VERIFICATION_FAILED",
-  "message": "Webhook signature verification failed for stripe",
-  "requestId": "req-abc-123"
-}
-```
-
-## Shared Components
-
-### Response Schema
-
-```typescript
-// src/lib/modules/webhooks/shared/webhook.schemas.ts
-
-import { z } from 'zod';
-
-export const WebhookResponseSchema = z.object({
-  received: z.literal(true),
-  eventId: z.string(),
-  processed: z.boolean(),
-});
-
-export type WebhookResponse = z.infer<typeof WebhookResponseSchema>;
-```
-
-### Webhook Errors
-
-```typescript
-// modules/webhooks/shared/webhook.errors.ts
-
-import { AuthenticationError, ValidationError } from '@/shared/kernel/errors';
-
-export class WebhookVerificationError extends AuthenticationError {
-  readonly code = 'WEBHOOK_VERIFICATION_FAILED';
-
-  constructor(provider: string) {
-    super(`Webhook signature verification failed for ${provider}`);
-  }
-}
-
-export class WebhookPayloadError extends ValidationError {
-  readonly code = 'WEBHOOK_PAYLOAD_INVALID';
-
-  constructor(provider: string, details?: Record<string, unknown>) {
-    super(`Invalid webhook payload from ${provider}`, details);
-  }
-}
-
-```
-
-Unknown provider event types are not application errors. Providers add event
-types over time, so an unhandled type is acknowledged with HTTP 200,
-`processed: false`, and a structured `webhook.skipped` record. Invalid
-signatures and malformed supported payloads still fail.
-
-### Webhook Log Fields
-
-```typescript
-// modules/webhooks/shared/webhook-log-fields.ts
-
-import { APP_ATTRIBUTES } from '@/shared/infra/observability/attributes';
-
-export interface WebhookLogContext {
-  provider: string;
-  eventType: string;
-  eventId: string;
-}
-
-export function webhookLogFields(ctx: WebhookLogContext) {
-  return {
-    [APP_ATTRIBUTES.webhookProvider]: ctx.provider,
-    [APP_ATTRIBUTES.webhookEventType]: ctx.eventType,
-    [APP_ATTRIBUTES.webhookEventId]: ctx.eventId,
-  };
-}
-```
-
-This helper builds custom fields only. The injected/contextual `AppLogger` supplies request and trace correlation.
-
-## Logging Standards
-
-### Log Events
-
-| Event | Level | When |
-|-------|-------|------|
-| `webhook.received` | `info` | Signature verified, before processing |
-| `webhook.processed` | `info` | Successfully processed |
-| `webhook.skipped` | `info` | Duplicate or unsupported event type |
-| `webhook.failed` | `error` | Processing failed |
-| `webhook.verification_failed` | `warn` | Signature verification failed |
-| `webhook.validation_failed` | `warn` | Payload validation failed |
-
-### Log Data
-
-| Field | Description |
-|-------|-------------|
-| `com.example.api.webhook.provider` | Provider name (Stripe, Clerk) |
-| `com.example.api.webhook.event.type` | Provider event type (`invoice.paid`) |
-| `com.example.api.webhook.event.id` | Provider event ID |
-| `com.example.api.request.id` | Request ID; added by contextual `AppLogger` |
-| `com.example.api.duration_ms` | Processing time in milliseconds |
-| `com.example.api.skip.reason` | Skip reason (for idempotency) |
-
-Use the `APP_ATTRIBUTES` constants rather than repeating these strings. Operational event names go in `otel.event.name`; trace correlation uses `trace_id`, `span_id`, and `trace_flags`. See [Observability](../observability.md).
-
-## Provider Implementation: Stripe
-
-### Zod Schemas
-
-```typescript
-// modules/webhooks/stripe/stripe.schemas.ts
-
-import { z } from 'zod';
-
-export const StripeEventSchema = z.object({
-  id: z.string(),
-  type: z.string(),
-  data: z.object({
-    object: z.record(z.unknown()),
-  }),
-});
-
-export type StripeEvent = z.infer<typeof StripeEventSchema>;
-
-export const StripeInvoicePaidSchema = z.object({
-  id: z.string(),
-  type: z.literal('invoice.paid'),
-  data: z.object({
-    object: z.object({
-      id: z.string(),
-      customer: z.string(),
-      amount_paid: z.number(),
-      currency: z.string(),
-      status: z.string(),
-      subscription: z.string().nullable(),
-    }),
-  }),
-});
-
-export type StripeInvoicePaidEvent = z.infer<typeof StripeInvoicePaidSchema>;
-```
-
-### Signature Validator
-
-```typescript
-// modules/webhooks/stripe/stripe.validator.ts
-
-import Stripe from 'stripe';
-import { env } from '@/env';
-import { WebhookVerificationError } from '../shared/webhook.errors';
-
-const stripe = new Stripe(env.STRIPE_SECRET_KEY);
-
-export function verifyStripeSignature(
-  rawBody: string,
-  signature: string | null,
-): Stripe.Event {
-  if (!signature) {
-    throw new WebhookVerificationError('stripe');
-  }
-
-  try {
-    return stripe.webhooks.constructEvent(
-      rawBody,
-      signature,
-      env.STRIPE_WEBHOOK_SECRET,
-    );
-  } catch (err) {
-    throw new WebhookVerificationError('stripe');
-  }
-}
-```
-
-### Handler Interface
-
-```typescript
-// modules/webhooks/stripe/handlers/handler.interface.ts
-
-export interface WebhookHandlerResult {
-  skipped: boolean;
-  reason?: string;
-}
-
-export interface IWebhookHandler {
-  handle(rawEvent: unknown): Promise<WebhookHandlerResult>;
-}
-```
-
-### Handler Implementation
-
-Webhook handlers are specialized framework-neutral controllers: they map one provider event to one use case and contain no persistence or transport code.
-
-```typescript
-// modules/webhooks/stripe/handlers/invoice-paid.handler.ts
-
-import type { IProcessPaymentUseCase } from '@/modules/payment/use-cases/process-payment.use-case.interface';
-import { StripeInvoicePaidSchema } from '../stripe.schemas';
-import { WebhookPayloadError } from '../../shared/webhook.errors';
-import type { IWebhookHandler, WebhookHandlerResult } from './handler.interface';
-
-export class InvoicePaidHandler implements IWebhookHandler {
-  constructor(
-    private processPaymentUseCase: IProcessPaymentUseCase,
-  ) {}
-
-  async handle(rawEvent: unknown): Promise<WebhookHandlerResult> {
-    // Validate payload
-    const result = StripeInvoicePaidSchema.safeParse(rawEvent);
-    if (!result.success) {
-      throw new WebhookPayloadError('stripe', {
-        eventType: 'invoice.paid',
-        issues: result.error.issues,
-      });
+  const receive = Effect.fn("StripeWebhook.receive")(function*(request: HttpServerRequest.HttpServerRequest) {
+    const rawBody = yield* request.text
+    if (!(yield* verifier.verify({ rawBody, signature: request.headers["stripe-signature"] }))) {
+      yield* Effect.logWarning("webhook verification failed")
+      return HttpServerResponse.empty({ status: 401 })
     }
-
-    const event = result.data;
-    const invoiceId = event.data.object.id;
-
-    // The use case owns idempotency, transaction, and operational logging.
-    const outcome = await this.processPaymentUseCase.execute({
-      stripeInvoiceId: invoiceId,
-      amount: event.data.object.amount_paid,
-      currency: event.data.object.currency,
-      customerId: event.data.object.customer,
-    });
-
-    return outcome;
-  }
-}
-```
-
-### Handler Registry
-
-```typescript
-// modules/webhooks/stripe/handlers/index.ts
-
-import type { IWebhookHandler } from './handler.interface';
-import { InvoicePaidHandler } from './invoice-paid.handler';
-import { SubscriptionUpdatedHandler } from './subscription-updated.handler';
-import { makeProcessPaymentUseCase } from '@/modules/payment/factories/payment.factory';
-import { makeUpdateSubscriptionUseCase } from '@/modules/subscription/factories/subscription.factory';
-
-type StripeEventType = 'invoice.paid' | 'customer.subscription.updated';
-
-const handlers: Record<StripeEventType, () => IWebhookHandler> = {
-  'invoice.paid': () => new InvoicePaidHandler(
-    makeProcessPaymentUseCase(),
-  ),
-  'customer.subscription.updated': () => new SubscriptionUpdatedHandler(
-    makeUpdateSubscriptionUseCase(),
-  ),
-};
-
-export function getStripeHandler(eventType: string): IWebhookHandler | null {
-  const factory = handlers[eventType as StripeEventType];
-  return factory ? factory() : null;
-}
-
-export function isHandledEventType(eventType: string): boolean {
-  return eventType in handlers;
-}
-```
-
-### Route Handler
-
-```typescript
-// app/api/webhooks/stripe/route.ts
-
-import { NextResponse } from 'next/server';
-import { appLogger } from '@/shared/infra/logger';
-import { handleError } from '@/shared/infra/http/error-handler';
-import {
-  APP_ATTRIBUTES,
-  withRequestObservability,
-} from '@/shared/infra/observability';
-import { wrapResponse } from '@/shared/utils/response';
-import { WebhookResponseSchema } from '@/modules/webhooks/shared/webhook.schemas';
-import { verifyStripeSignature } from '@/modules/webhooks/stripe/stripe.validator';
-import { StripeEventSchema } from '@/modules/webhooks/stripe/stripe.schemas';
-import { getStripeHandler, isHandledEventType } from '@/modules/webhooks/stripe/handlers';
-import {
-  WebhookVerificationError,
-  WebhookPayloadError,
-} from '@/modules/webhooks/shared/webhook.errors';
-
-export async function POST(req: Request) {
-  return withRequestObservability(req, async ({ requestId }) => {
-    let webhookFields: Record<string, unknown> = {
-      [APP_ATTRIBUTES.webhookProvider]: 'stripe',
-    };
-
-    try {
-      const rawBody = await req.text();
-      const signature = req.headers.get('stripe-signature');
-
-      const stripeEvent = verifyStripeSignature(rawBody, signature);
-      const parseResult = StripeEventSchema.safeParse(stripeEvent);
-
-      if (!parseResult.success) {
-        throw new WebhookPayloadError('stripe', {
-          issues: parseResult.error.issues,
-        });
-      }
-
-      const event = parseResult.data;
-
-      webhookFields = {
-        ...webhookFields,
-        [APP_ATTRIBUTES.webhookEventType]: event.type,
-        [APP_ATTRIBUTES.webhookEventId]: event.id,
-      };
-
-      appLogger.info(
-        { ...webhookFields, 'otel.event.name': 'webhook.received' },
-        'Webhook received',
-      );
-
-      if (!isHandledEventType(event.type)) {
-        appLogger.info(
-          {
-            ...webhookFields,
-            'otel.event.name': 'webhook.skipped',
-            [APP_ATTRIBUTES.skipReason]: 'unhandled_event_type',
-          },
-          'Webhook skipped',
-        );
-        const response = WebhookResponseSchema.parse({
-          received: true,
-          eventId: event.id,
-          processed: false,
-        });
-        return NextResponse.json(wrapResponse(response), { status: 200 });
-      }
-
-      const handler = getStripeHandler(event.type);
-      if (!handler) {
-        // Defensive fallback if the registry changes between the type check
-        // and resolution. It follows the same unknown-event policy.
-        const response = WebhookResponseSchema.parse({
-          received: true,
-          eventId: event.id,
-          processed: false,
-        });
-        return NextResponse.json(wrapResponse(response), { status: 200 });
-      }
-
-      const start = Date.now();
-      const result = await handler.handle(stripeEvent);
-      const duration = Date.now() - start;
-
-      if (result.skipped) {
-        appLogger.info(
-          {
-            ...webhookFields,
-            'otel.event.name': 'webhook.skipped',
-            [APP_ATTRIBUTES.skipReason]: result.reason,
-            [APP_ATTRIBUTES.durationMs]: duration,
-          },
-          'Webhook skipped',
-        );
-      } else {
-        appLogger.info(
-          {
-            ...webhookFields,
-            'otel.event.name': 'webhook.processed',
-            [APP_ATTRIBUTES.durationMs]: duration,
-          },
-          'Webhook processed',
-        );
-      }
-
-      const response = WebhookResponseSchema.parse({
-        received: true,
-        eventId: event.id,
-        processed: !result.skipped,
-      });
-      return NextResponse.json(wrapResponse(response), { status: 200 });
-
-    } catch (error) {
-      const failureEvent = error instanceof WebhookVerificationError
-        ? 'webhook.verification_failed'
-        : error instanceof WebhookPayloadError
-          ? 'webhook.validation_failed'
-          : 'webhook.failed';
-      const { status, body } = handleError(error, requestId, {
-        ...webhookFields,
-        'otel.event.name': failureEvent,
-      });
-      return NextResponse.json(body, { status });
+    const body = yield* parseBody(rawBody).pipe(Effect.orElseSucceed(() => undefined)) // parsed once
+    const base = yield* decodeBase(body).pipe(Effect.option)
+    if (Option.isNone(base)) {
+      return HttpServerResponse.empty({ status: 400 })
     }
-  });
+    const { id: eventId, type } = base.value
+    yield* Effect.annotateCurrentSpan({
+      [APP_ATTRIBUTES.webhookEventId]: eventId,
+      [APP_ATTRIBUTES.webhookEventType]: type
+    })
+    if (!supportedTypes.has(type)) {
+      return yield* HttpServerResponse.json({ received: true, eventId, processed: false })
+    }
+    const event = yield* decodeEvent(body).pipe(Effect.option)
+    if (Option.isNone(event)) {
+      yield* Effect.logWarning("webhook payload invalid")
+      return HttpServerResponse.empty({ status: 400 })
+    }
+    const { processed } = yield* controller.handle(event.value).pipe(
+      Effect.provideService(CurrentActor, webhookActor("stripe"))
+    )
+    return yield* HttpServerResponse.json({ received: true, eventId, processed })
+  }, Effect.orDie, Effect.annotateLogs({ [APP_ATTRIBUTES.webhookProvider]: "stripe" }))
+
+  yield* router.add("POST", "/webhooks/stripe", receive)
+}))
+```
+
+The verifier and controller are resolved once, when the layer is built. The body is parsed once, after verification, and both schemas decode the parsed value. The route decides status codes and, as the caller, provides the actor.
+
+## Event Schemas
+
+```typescript
+// modules/webhooks/stripe/stripe.events.ts
+export const BaseEvent = Schema.Struct({ id: Schema.String, type: Schema.String })
+
+export const InvoicePaid = Schema.Struct({
+  id: Schema.String,
+  type: Schema.Literal("invoice.paid"),
+  data: Schema.Struct({
+    object: Schema.Struct({ id: Schema.String, customer: Schema.String, amount_paid: Schema.Int })
+  })
+})
+
+export const StripeEvent = Schema.Union([InvoicePaid, SubscriptionUpdated])
+export type StripeEvent = typeof StripeEvent.Type
+export const supportedTypes = new Set<string>(["invoice.paid", "customer.subscription.updated"])
+```
+
+- Declare only the fields the application reads. Undeclared vendor fields are dropped on decode, so additive vendor changes do not break the endpoint.
+- The union's `type` literal is the routing table. Adding an event is one schema, one union member, one `supportedTypes` entry, and one controller branch; the compiler flags a missing branch.
+- These schemas are server-only. They are not wire contracts of the application and never go in `shared/contracts/`.
+
+## Verifier
+
+A provider verifier is a service with one method that returns whether the raw body matches the signature. Its layer receives the webhook secret as `Redacted` from the composition root ([Configuration](../configuration.md)).
+
+- Use the provider's SDK or documented algorithm; compare in constant time; enforce the provider's timestamp tolerance to reject replays.
+- Verification failure never reveals why. Log it at warning level without the body or signature.
+- The route never skips verification by environment. Tests provide a test verifier layer instead.
+
+## Controller
+
+```typescript
+// modules/webhooks/stripe/stripe.controller.ts
+export class StripeWebhookController extends Context.Service<StripeWebhookController, {
+  handle(event: StripeEvent): Effect.Effect<{ readonly processed: boolean }, never, CurrentActor>
+}>()("app/webhooks/stripe/StripeWebhookController") {
+  static readonly layer = Layer.effect(
+    StripeWebhookController,
+    Effect.gen(function*() {
+      const recordInvoicePayment = yield* RecordInvoicePayment
+      const syncSubscription = yield* SyncSubscription
+
+      const handle = Effect.fn("StripeWebhookController.handle")(function*(event: StripeEvent) {
+        switch (event.type) {
+          case "invoice.paid":
+            return yield* recordInvoicePayment.execute({
+              providerInvoiceId: event.data.object.id,
+              providerCustomerId: event.data.object.customer,
+              amountPaid: event.data.object.amount_paid
+            })
+          case "customer.subscription.updated":
+            return yield* syncSubscription.execute({
+              providerSubscriptionId: event.data.object.id,
+              status: event.data.object.status
+            })
+        }
+      })
+
+      return StripeWebhookController.of({ handle })
+    })
+  )
 }
 ```
 
-`handleError` is the same central HTTP error adapter used by other framework
-routes. Webhook routes do not maintain a second status/message mapping.
+- The controller maps provider vocabulary to an application command. Nothing inward of it sees a vendor payload type.
+- It always calls a use case, because webhook work is a write with an idempotency decision.
+- The actor is an explicit machine actor for that provider, provided by the route ([Controllers](../controllers.md#other-callers)). A webhook has no user session.
+- Tenancy comes from data the application already holds (the customer or account the provider id maps to), never from a tenant id in the payload.
+- A domain failure the vendor cannot fix by retrying (unknown customer, obsolete event) is a normal result with `processed: false`, logged once. Only failures that a retry can fix should surface as `500`.
 
 ## Idempotency
 
-Idempotency is enforced by **domain logic plus a database uniqueness
-constraint**. A dedicated webhook-events table is optional, but an atomic
-database guard is required.
-
-### Pattern
-
-The handler maps the event and calls one use case. The use case attempts one
-atomic domain write using the provider's stable ID:
+Vendors retry and deliver concurrently. Enforce idempotency with one atomic database write keyed on the provider's stable identifier.
 
 ```typescript
-const outcome = await this.transactionManager.run(async (tx) => {
-  const payment = await this.paymentService.createFromStripeInvoiceIfAbsent(
-    command,
-    { tx },
-  );
-
-  if (!payment) {
-    return { skipped: true, reason: 'payment_already_processed' } as const;
-  }
-
-  // Required side effects are persisted as outbox intent in the same tx.
-  await this.receiptOutbox.enqueue({ paymentId: payment.id }, { tx });
-  return { skipped: false } as const;
-});
-
-return outcome;
+const execute = Effect.fn("RecordInvoicePayment.execute")(
+  function*(command: RecordInvoicePaymentCommand) {
+    const payment = yield* payments.createFromInvoiceIfAbsent(command) // INSERT ... ON CONFLICT DO NOTHING RETURNING
+    if (Option.isNone(payment)) {
+      return { processed: false }
+    }
+    yield* outbox.enqueue(Receipt.for(payment.value))
+    return { processed: true }
+  },
+  sql.withTransaction,
+  Effect.catchTag("SqlError", Effect.die)
+)
 ```
 
-The repository implements this with a unique constraint such as
-`UNIQUE (stripe_invoice_id)` and `INSERT ... ON CONFLICT DO NOTHING RETURNING`.
-Do not implement idempotency as `find` followed by `insert`; concurrent
-deliveries can both pass the read.
+- The repository relies on a unique constraint such as `UNIQUE (provider_invoice_id)`. Never implement idempotency as a read followed by an insert; two deliveries can both pass the read.
+- Prefer a natural key on the domain table. Add a `webhook_event (provider, event_id)` table with a unique constraint only when no domain row carries the key, or when a raw audit trail is required.
+- Required side effects are outbox rows in the same transaction ([Async Jobs + Outbox](../async-jobs-outbox.md)).
+- Events can arrive out of order. Guard state transitions with the provider's version or timestamp rather than assuming delivery order.
 
-### Benefits
+## Response Contract
 
-- No extra webhook table is required when the domain table owns a natural key
-- Idempotency logic lives close to domain
-- Concurrent deliveries are serialized by a database constraint
+| Outcome | Status | Body | Vendor behavior |
+| --- | --- | --- | --- |
+| Processed | 200 | `{ "received": true, "eventId", "processed": true }` | Stops |
+| Duplicate, unsupported type, or non-retryable domain outcome | 200 | `{ ..., "processed": false }` | Stops |
+| Signature missing or invalid | 401 | Empty | Depends on vendor |
+| Body or supported event undecodable | 400 | Empty | Usually retries; alerts on drift |
+| Defect (database down, bug) | 500 | Empty | Retries |
 
-## Adding a New Provider
+Respond within the vendor's timeout. If processing is slow, do the idempotent insert and enqueue the rest. There is no success envelope and no application error body: the vendor reads only the status.
 
-1. Create provider folder: `src/lib/modules/webhooks/<provider>/`
+## Observability
 
-2. Create schemas: `<provider>.schemas.ts`
-   - Base event schema
-   - Per-event-type schemas
+The HTTP server already creates a request span and logs the response status. Add:
 
-3. Create validator: `<provider>.validator.ts`
-   - Signature verification using provider's SDK
+- log annotation `APP_ATTRIBUTES.webhookProvider`, and span attributes `APP_ATTRIBUTES.webhookEventId` and `APP_ATTRIBUTES.webhookEventType`;
+- one warning for verification failure and one for an invalid payload;
+- one info line in the use case when a delivery is skipped as a duplicate, with the reason.
 
-4. Create handlers: `handlers/*.handler.ts`
-   - Implement `IWebhookHandler` interface
-   - Validate with Zod
-   - Call use case
+Never log the raw body, the signature header, or the secret. The constants are registered in [Observability](../observability.md#application-attribute-namespace).
 
-5. Create handler registry: `handlers/index.ts`
-   - Map event types to handlers
+## Mounting
 
-6. Create the framework adapter in its entrypoint folder and follow the
-   standard flow. Example: `app/api/webhooks/<provider>/route.ts` for Next.js,
-   or `routes/webhooks.<provider>.ts` for Express/Hono.
+Provide provider routes beside the API routes in the composition root:
 
-## Future Considerations
+```typescript
+const RoutesLive = Layer.mergeAll(ApiLive, WebhooksLive)
+```
 
-- [ ] **Async processing** - Queue webhook events for background processing
-- [ ] **Retry handling** - Store failed events for retry
-- [ ] **Dead letter queue** - Handle permanently failed events
-- [ ] **Webhook events table** - If audit trail needed, store raw events
-- [ ] **Rate limiting** - Protect against webhook floods
-- [ ] **Outbound webhooks** - Send events to external systems
+Apply flood protection with the shared rate limiter keyed on the provider, at this route, not inside the use case ([Rate Limiting](../rate-limiting.md)).
+
+## Adding a Provider
+
+1. Create `modules/webhooks/<provider>/`.
+2. Define event schemas, the union, and `supportedTypes`.
+3. Implement the verifier service; add its secret to `ServerRuntimeConfig` as an explicit configuration mode.
+4. Implement the controller: event to command, one use case per event type.
+5. Implement idempotent use cases in the owning domain module, with unique constraints.
+6. Add the route and merge it into `webhooks.layer.ts`.
+7. Add fixtures and tests per [Webhook Testing](./testing/README.md).
+
+## Deferred
+
+Decide these per project when needed: storing raw events for audit, replay tooling for dead events, and outbound webhooks (which are outbox deliveries, not part of this module).
 
 ## Checklist
 
-- [ ] Webhook module created at `src/lib/modules/webhooks/`
-- [ ] Shared components: `webhook.schemas.ts`, `webhook.errors.ts`, `webhook-log-fields.ts`
-- [ ] Per-provider module: schemas, validator, handlers
-- [ ] Framework route exists only in the selected adapter entrypoint folder
-- [ ] Handler registry maps event types to handlers
-- [ ] Handlers implement `IWebhookHandler` interface
-- [ ] Handlers validate payloads with Zod
-- [ ] Handlers import no framework, repository, database, or provider SDK types
-- [ ] Use cases/services own idempotency and repositories enforce it atomically
-- [ ] Provider IDs have explicit database unique constraints
-- [ ] Handlers delegate to Use Cases (not Services directly)
-- [ ] Routes verify signatures before processing
-- [ ] Routes return standard envelope response
-- [ ] Routes handle errors with proper status codes
-- [ ] All webhook events logged with consistent context
+- [ ] Raw body is read once, verified before any decoding, and parsed once
+- [ ] Verifier secret is `Redacted`, injected from configuration, never bypassed by environment
+- [ ] Schemas declare only used fields; the event union routes by `type`
+- [ ] Unsupported event types return `200` with `processed: false`
+- [ ] Controller maps vendor events to commands and calls one use case per event
+- [ ] Route provides an explicit machine actor; tenancy is resolved from application data
+- [ ] Idempotency is one atomic write on a unique provider key
+- [ ] Required side effects are outbox rows in the same transaction
+- [ ] Out-of-order delivery is handled by guarded transitions
+- [ ] Status codes follow the response contract; no secrets or bodies in logs

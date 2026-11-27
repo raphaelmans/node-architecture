@@ -19,7 +19,7 @@ A specific business action within a module.
 _Avoid_: Capability as a scaffold target, feature
 
 **Capability**:
-The server-side application behavior that fulfils one operation behind a framework-neutral controller, independent of the transport that exposes it.
+The server-side application behavior that fulfils one operation behind a transport-neutral controller, independent of the transport that exposes it.
 _Avoid_: Endpoint, vertical slice, scaffold target
 
 **Vertical slice**:
@@ -124,6 +124,32 @@ _Avoid_: Capability authorization
 An application invariant deciding whether an actor may perform a specific operation on a particular domain resource, including ownership and tenant rules.
 _Avoid_: Transport authorization
 
+### Entrypoints and layers
+
+**Host**:
+The framework or process that owns a deployable's entrypoints and lifecycle and mounts the application. Inward code does not depend on it.
+_Avoid_: Application layer, runtime
+
+**Transport handler**:
+The outermost adapter of an entrypoint: it admits the caller, decodes input, provides the actor, and makes one controller call.
+_Avoid_: Controller, route with business logic
+
+**Use case**:
+An application service with one operation that coordinates more than one service or provider service and owns the transaction around them.
+_Avoid_: Workflow activity, service method, controller
+
+**Contract endpoint**:
+An entrypoint declared in the contract definition, with its transport gates declared beside it.
+_Avoid_: Route, provider-managed endpoint
+
+**Foreign-protocol route**:
+An application-owned entrypoint that speaks another party's protocol, such as a webhook, scheduler trigger, MCP server, or UI-library stream, and performs its own credential check before calling a controller.
+_Avoid_: Provider-managed endpoint, framework-owned transport
+
+**In-process host call**:
+A call from host code in the same process, such as server rendering, a server action, or a provider hook, that verifies the session and calls a controller without a network hop.
+_Avoid_: Trusted internal call, controller bypass
+
 **Provider-managed endpoint**:
 An entrypoint whose protocol is owned by an adopted provider and is mounted natively rather than routed through an application controller.
 _Avoid_: Business route, controller bypass
@@ -131,23 +157,23 @@ _Avoid_: Business route, controller bypass
 ### AI and workflows
 
 **Model gateway**:
-The shared application-owned boundary in a deployable for model requests made by business modules, independent of the provider that fulfils them. Modules own what they ask; the gateway owns how it is sent. An agent's own reasoning cycle is distinct from these application requests.
+The shared boundary in a deployable for model requests made by business modules, independent of the provider that fulfils them. It is Effect's `LanguageModel` service, provided by a layer the application selects, not a class the application writes. Modules own what they ask; the gateway owns how it is sent. An agent's own reasoning cycle is distinct from these application requests.
 _Avoid_: AI service, LLM client, per-module provider client
 
 **Agent tool**:
 A framework adapter that exposes one capability to a model or MCP client. It is one more caller of that capability, not a second implementation of it.
 _Avoid_: Tool as use case, agent-only operation
 
-**Workflow step**:
-A stage of a workflow engine's sequence whose business work enters one application operation through its controller. A stage may instead perform only execution control or data mapping.
-_Avoid_: Use case, job handler with business logic
+**Workflow activity**:
+A unit of a workflow engine's sequence, retried as one, whose business work enters one application operation through its controller. An activity may instead perform only execution control or data mapping.
+_Avoid_: Workflow step, use case, job handler with business logic
 
 **Persisted scope**:
-The organization or other access scope carried in a workflow's stored input, from which each step rebuilds its dependencies.
+The organization or other access scope carried in a workflow's stored input, from which each activity rebuilds its dependencies.
 _Avoid_: Ambient scope, active organization, request context
 
 **Execution identity**:
-The actor a workflow step acts as: a system principal acting for the run's recorded initiator, rebuilt from persisted scope and re-authorized by each business operation.
+The actor a workflow activity acts as: a system principal acting for the run's recorded initiator, rebuilt from persisted scope and re-authorized by each business operation.
 _Avoid_: Replayed session, engine identity, system user with full access
 
 **Application run record**:
@@ -167,6 +193,24 @@ _Avoid_: ORM row as application contract, wire DTO
 **Repository implementation**:
 A persistence adapter that fulfills an application-owned repository contract using the selected data-access mechanism. Alternative implementations preserve the contract's observable behavior and required atomicity.
 _Avoid_: Mandatory ORM layer, provider client as application interface
+
+### Contracts and failures
+
+**Contract definition**:
+The single isomorphic declaration of an application-owned interface's operations, payloads, and public errors, from which the server's decoding, the client, and the published API description are derived.
+_Avoid_: Hand-written client types, separate API description, per-transport schema
+
+**Expected failure**:
+An outcome a caller can act on, declared as part of an operation's result and handled or propagated deliberately.
+_Avoid_: Exception, error code table, unknown error
+
+**Public error**:
+An expected failure declared on a contract definition. Only its declared fields reach a client.
+_Avoid_: Sanitized exception, error envelope
+
+**Defect**:
+A failure no caller is expected to handle. It is recorded for operators and reaches a client only as an undetailed server fault.
+_Avoid_: Public error, internal error with a message
 
 ### Configuration
 
@@ -231,10 +275,6 @@ _Avoid_: Tool configuration, copied vendor guidance
 **Thin specialization**:
 A stack-specific mapping from architecture conventions to a detected tool or framework whose version-sensitive behavior is resolved from matching authoritative sources at execution time.
 _Avoid_: Embedded vendor manual, frozen configuration cookbook
-
-**Framework-native composition**:
-Using a selected framework's dependency injection, lifecycle, module, and testing mechanisms at its outer application boundaries while keeping reusable inward components independent of that framework.
-_Avoid_: Reimplementing the framework, framework-coupled core
 
 **Local development contract**:
 The tool-agnostic guarantees for starting and reaching deployable applications during local work, including stable origins, topology awareness, explicit machine prerequisites, and a direct-run escape hatch. It crosses client and server boundaries without owning their application architecture or production delivery.

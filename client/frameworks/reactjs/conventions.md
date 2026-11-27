@@ -17,14 +17,14 @@ React-specific rule:
 
 Where the hooks get data from is an adapter choice:
 
-- Next.js + tRPC: see `client/frameworks/reactjs/metaframeworks/nextjs/trpc.md`
-- Next.js + route handlers (HTTP): see `client/frameworks/reactjs/metaframeworks/nextjs/ky-fetch.md`
+- Core: the generated `ApiClient` behind feature APIs, see `client/core/client-api-architecture.md`
+- Next.js: see `client/frameworks/reactjs/metaframeworks/nextjs/api-client.md`
 - Cookbook (mixed ownership patterns): `client/frameworks/reactjs/server-state-patterns-react.md`
 
 Feature API contract for hook dependencies:
 
-- query hooks should depend on `I<Feature>Api` contracts
-- feature API implementations stay in `src/features/<feature>/api.ts` as `class <Feature>Api implements I<Feature>Api`
+- query hooks depend on the `<Feature>Api` type and import no `effect` module
+- feature API implementations stay in `src/features/<feature>/api.ts` as `make<Feature>Api(run)`
 
 ### Invalidation Ownership (Mixed, Explicit)
 
@@ -33,14 +33,14 @@ Two patterns are valid:
 - Preferred default: hook-owned invalidation (reusable mutation behavior).
 - Allowed: component-coordinator sequencing through a named query/cache-sync operation (route/form-local orchestration).
 
-Choose component-coordinator sequencing when `submit -> sync -> navigate` is specific to one screen flow. Keep `queryClient`, tRPC utilities, and concrete query keys inside `hooks.ts`/`sync.ts`; the component calls the named sync operation.
+Choose component-coordinator sequencing when `submit -> sync -> navigate` is specific to one screen flow. Keep `queryClient` and concrete query keys inside `hooks.ts`/`sync.ts`; the component calls the named sync operation.
 
 ## Operational Logging and Product Analytics
 
 React implements the core telemetry ports without introducing a controller layer:
 
-- `clientApi` owns transport logs and response `requestId` correlation.
-- `featureApi` logs only contract/mapping failures it owns.
+- the API runner reports each failed API call once, except declared domain errors.
+- `featureApi` and hooks do not log API failures.
 - reusable mutation hooks emit typed completion analytics after success when they own the action.
 - business components emit only UI/workflow events they uniquely own.
 - the framework error boundary owns unhandled render/runtime exceptions.
@@ -100,11 +100,11 @@ Examples:
 
 ## Testing Conventions (React)
 
-- Query hook tests: mock `I<Feature>Api` methods, assert query keys/invalidation behavior.
+- Query hook tests: replace the feature API with a fake of the `<Feature>Api` type, assert query keys/invalidation behavior.
 - Mutation/workflow tests: use a `ProductAnalytics` spy and assert success-only typed events.
 - Business component tests: mock feature hooks from `src/features/<feature>/hooks.ts`.
 - Presentation component tests: render with props/fixtures only.
-- Avoid transport-library mocks in component tests (`fetch`, `axios`, `trpc.*`).
+- Avoid transport mocks in component and hook tests (`fetch`, the generated client, the Effect runtime). Only `api.ts` tests stub `fetch`.
 
 ## Forms
 
@@ -119,4 +119,3 @@ Existing codebases may still contain legacy names or mixed-responsibility hooks.
 
 - New hooks and modified hooks should follow `useQuery*` / `useMut*` / `useMod*`.
 - Legacy hooks migrate incrementally as files are touched.
-- See `client/core/README.md` for the current drift summary.

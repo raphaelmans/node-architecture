@@ -11,7 +11,7 @@ Product analytics is separate from operational logging.
 | Understand user and business behavior | Debug runtime behavior and failures |
 | Typed product event registry | OpenTelemetry-shaped log records |
 | Consent and identity lifecycle | Correlation, redaction, severity, sampling |
-| Analytics destination adapter(s) | `debug`, Pino/server logs, Sentry |
+| Analytics destination adapter(s) | `debug`, server logs, Sentry |
 
 Examples:
 
@@ -77,9 +77,9 @@ Do not add a controller layer solely for analytics. Use the existing client laye
 ```text
 CreateForm.onSubmit
   -> useMutCreate.mutateAsync
-  -> FeatureApi.create
-  -> ClientApi.post
-  <- successful parsed model
+  -> featureApi.create
+  -> RunApi -> ApiClient
+  <- decoded contract value / feature model
   +-> ProductAnalytics.track("entity_created")
   +-> cache update/invalidation
   -> toast/navigation
@@ -89,7 +89,7 @@ Example:
 
 ```ts
 export function createProfileMutation(deps: {
-  profileApi: IProfileApi;
+  profileApi: ProfileApi;
   cache: FeatureQueryCache;
   analytics: ProductAnalytics;
   source: "settings" | "onboarding";
@@ -102,7 +102,7 @@ export function createProfileMutation(deps: {
         properties: { source: deps.source },
       });
 
-      deps.cache.set(profileKeys.detail(profile.id), profile);
+      deps.cache.set(profileQueryKeys.detail(profile.id), profile);
     },
   });
 }

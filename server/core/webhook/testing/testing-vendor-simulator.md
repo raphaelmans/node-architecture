@@ -1,114 +1,51 @@
-# Vendor Simulator (Webhook Emulator / Internal Sandbox)
+# Vendor Simulator
 
-> **Purpose**: Provide an internal replacement for the vendor during development, QA, and CI. This is not “just a mock”; it is a scenario-driven simulator that produces realistic webhook callbacks.
+> An internal sandbox that behaves like the vendor: it accepts a trigger and sends real HTTP webhook callbacks to our endpoint, so full flows can be tested without the vendor.
 
----
+Use "vendor simulator" for this component. It is not a stub: it runs as its own process or route group and exercises the real route, verifier, controller, use case, and database.
 
-## 1. Terminology (Use These Words Internally)
+## What It Does
 
-Avoid calling this “just a mock”. Prefer:
+| Capability | Requirement |
+| --- | --- |
+| Accept a trigger | Start a named scenario for a test run: "pay invoice", "fail payment", "update subscription" |
+| Emit callbacks | `POST /webhooks/<provider>` on the application under test, signed with the test secret the application is configured with |
+| Model delivery behavior | Success, failure, delay, duplicate delivery of the same event id, concurrent duplicates, out-of-order events |
+| Preserve correlation | Carry a run tag (in the vendor's metadata field or the event id) so the trigger and its callbacks can be found together |
+| Report | List the events a run emitted and the status code each callback received |
 
-- **Vendor Simulator**
-- **Webhook Emulator**
-- **Internal Sandbox**
+## Contract Safety
 
-This signals realism, discipline, and maintainability.
+- Build outgoing payloads from the same fixtures the schema tests use, or encode them through the application's event `Schema`. The simulator must never emit a payload the real schemas reject, except in scenarios that are explicitly about invalid payloads.
+- Sign with the real algorithm. A simulator that skips signing hides verifier bugs.
+- When the vendor changes a payload, update fixtures first; the simulator follows.
 
----
+## Shape
 
-## 2. What The Simulator Should Do
+The simulator is a small Effect HTTP application, deployed separately from production code or mounted only in test and preview environments.
 
-### 2.1 Accept a Trigger
+```text
+POST /simulator/runs            { scenario, runTag, targetUrl } -> { runId }
+GET  /simulator/runs/:id        -> { status, events: [{ eventId, type, deliveredAt, responseStatus }] }
+```
 
-The simulator accepts a “trigger” event (or command) that starts a scenario.
+Scenarios are data: an ordered list of `{ fixture, overrides, delay, repeat, concurrent }`. Delays use `Effect.sleep` so tests can drive them with `TestClock` when the simulator runs in-process.
 
-Examples:
+It must be impossible to reach in production: do not include its layer in the production composition root.
 
-- “execute payment”
-- “create subscription”
-- “update status to FAILED”
+## Using It
 
-### 2.2 Produce Webhook Callbacks
+1. Start the application with test configuration (test webhook secret, real database).
+2. Start a run with a unique tag.
+3. Wait for the run to finish, then assert on application state through the public API or the database: the expected rows exist once, the outbox holds one job per effect, and the callback statuses match the response contract.
 
-The simulator sends HTTP callbacks to your real webhook endpoints:
+Assert on outcomes, not on internal calls. Correlate failures by run tag and trace id.
 
-- `POST /api/webhooks/<provider>`
+## Minimum Scenarios
 
-### 2.3 Support Scenarios
-
-Scenarios model real-world behavior:
-
-- success flow: `PENDING → PROCESSED`
-- failure flow: `PENDING → FAILED`
-- timeout flow: `PENDING → TIMEOUT`
-- vendor retry behavior: duplicate delivery of the same event
-- delays: simulate “processing takes 30s”
-
-### 2.4 Preserve Correlation
-
-Add a correlation field so you can trace end-to-end:
-
-- `e2eTag`, `requestId`, or metadata field
-
-Goal: “I can find the trigger request and the webhook callback for the same run.”
-
----
-
-## 3. Contract Safety
-
-To prevent drift:
-
-- Validate outgoing simulator payloads against the same Zod schemas used by the app (or an equivalent JSON schema)
-- Store “golden” payload fixtures per event type and scenario
-
-See: [Schema Validation](./testing-schema-validation.md)
-
----
-
-## 4. Suggested API Shape (Tool-Agnostic)
-
-You can implement the simulator as:
-
-- a separate service (recommended for isolation), or
-- a route group within your app/metaframework
-
-Example endpoints (conceptual):
-
-- `POST /simulator/executions` → start a run for a scenario
-- `GET /simulator/executions/:id` → inspect status + emitted events
-- `POST /simulator/scenarios` → define reusable scenarios
-
----
-
-## 5. How To Use It In Tests
-
-### 5.1 Deterministic Scenarios
-
-Tests should use:
-
-- a fixed scenario name
-- fixed timestamps (or a fake clock)
-- fixed ids (where possible)
-
-### 5.2 Assertions
-
-End-to-end assertions typically verify:
-
-- webhook route returned `received: true`
-- handler routed correctly
-- atomic idempotency handled sequential and concurrent duplicates
-- use case executed side effects exactly once
-
----
-
-## 6. Minimal “First Scenario”
-
-Start with a single scenario that represents your primary happy path.
-
-Then add:
-
-- 1 failure scenario
-- 1 duplicate delivery scenario
-- 1 concurrent duplicate-delivery scenario when the simulator supports parallel requests
-
-This is usually enough to convince stakeholders and de-risk integration.
+- Happy path for the most important event.
+- The same event delivered twice sequentially: state changes once, second response has `processed: false`.
+- The same event delivered concurrently: one row, no error.
+- An unsupported event type: `200`, `processed: false`.
+- A tampered signature: `401`, no state change.
+- Two events for one entity delivered out of order: final state is correct.

@@ -15,22 +15,26 @@ client/
 
   core/                           # framework-agnostic
     README.md
+    onboarding.md
     architecture.md
     conventions.md
     composition-root.md
+    configuration.md
     client-api-architecture.md
-    validation-zod.md
+    validation-schema.md
     domain-logic.md
     server-state-tanstack-query.md
     query-keys.md
     state-management.md
     error-handling.md
+    access-control.md
     logging.md
     product-analytics.md
     testing.md
     testing-vitest.md
     realtime.md
     folder-structure.md
+    scaffolding.md
 
   frameworks/                      # framework-specific
     README.md
@@ -39,24 +43,29 @@ client/
       overview.md
       conventions.md
       composition-react.md
+      environment.md
+      server-state-patterns-react.md
       error-handling.md
+      access-control.md
       forms-react-hook-form.md
       realtime-react.md
       ui-shadcn-radix.md
       state-zustand.md
+      scaffolding.md
       metaframeworks/
         nextjs/
           README.md
           overview.md
+          routing-convention.md
           routing-ssr-params.md
           environment.md
           folder-structure.md
           url-state-nuqs.md
-          trpc.md
-          ky-fetch.md
+          access-control.md
+          api-client.md
           realtime-supabase.md
-          query-keys.md            # moved to client/core/query-keys.md (keep as redirect)
           testing-vitest.md
+          scaffolding.md
 
 legacy/
   client/                         # detailed historical references (non-canonical)
@@ -92,26 +101,27 @@ UI interaction
   - defines queryKey + useQuery/useMutation
   - owns invalidation / optimistic updates
   - emits typed success analytics when it owns the action
-  - depends on I<Feature>Api contract
+  - depends on the <Feature>Api type; imports no effect module
   |
   v
 [featureApi boundary]
-  - one per feature domain: I<Feature>Api + class <Feature>Api + create<Feature>Api(...)
-  - owns endpoint paths + contract parsing/mapping
-  - imports schemas from the resolved isomorphic contract boundary
-  - parses network responses at the boundary (Zod)
-  - maps DTO -> feature model
-  - normalizes unknown -> AppError via toAppError
-  - logs contract/mapping failures it owns
-  - depends on clientApi (interface)
+  - one per feature domain: make<Feature>Api(run) -> plain object of Promise functions
+  - selects the endpoint and maps arguments
+  - maps contract type -> feature model
+  - runs Effect programs through RunApi (the Promise boundary)
   |
   v
-[clientApi (transport + cross-cutting)]
-  - base URL, headers/auth attachment
-  - response envelope decoding
-  - typed, inspectable errors
-  - retry/timeouts (if global)
-  - owns transport logs + response requestId correlation
+[RunApi (Promise boundary)]
+  - runs the effect on the one ManagedRuntime
+  - normalizes every failure: Cause -> AppError (toAppError)
+  - reports non-declared failures once
+  |
+  v
+[clientApi = ApiClient (generated HttpApiClient)]
+  - derived from the shared HttpApi definition
+  - base URL, credential attachment, retry/timeouts (if global)
+  - encodes requests, decodes responses and declared errors with the contract
+  - typed failures: declared errors, transport, decode
   |
   v
 Network
@@ -120,7 +130,8 @@ Network
 Where the hard rules live:
 
 ```
-Zod parsing boundary:      featureApi
+Contract decoding:         clientApi (generated from the HttpApi definition)
+Promise + AppError boundary: RunApi
 Cache + invalidation:      query adapter
 Transport details:         clientApi (implementation varies)
 Route parsing + SSR:       metaframework docs (Next.js)
@@ -133,16 +144,16 @@ Dependency lifecycle:      client composition root + named factories
 Shared contract flow:
 
 ```text
-src/lib/modules/<module>/shared/contracts/<capability>.contract.ts
+src/lib/api.ts + src/lib/modules/<module>/shared/contracts/*   (HttpApi definition)
                          |
              +-----------+-----------+
              |                       |
              v                       v
-      client featureApi       server route/tRPC adapter
-      parses response         parses input + response
+      generated ApiClient     HttpApi handlers (HttpApiBuilder.group)
+      encodes + decodes       decode input, encode output + declared errors
              |                       |
              v                       v
-      client feature model    controller
+      featureApi -> model     controller
                                       |
                                       v
                                use case/service
@@ -197,18 +208,16 @@ Client composition root
   |
   +--> createProductAnalytics() -> consent -> analytics adapter(s)
   |
-  +--> createClientApi(logger)
+  +--> ManagedRuntime(ApiClient.layer) -> makeRunApi(runtime, report -> AppLogger)
   |
-  +--> createFeatureApi(clientApi, logger, toAppError)
+  +--> make<Feature>Api(runApi)
 ```
 
 ```text
 Create mutation
   -> featureApi
-  -> clientApi --------------------> AppLogger transport record
-  -> server
-  <- response + requestId
-  <- typed result / AppError
+  -> RunApi -> ApiClient -> server
+  <- typed result / AppError -------> AppLogger record (non-declared failures only)
   +-> ProductAnalytics success event
   +-> cache update
   -> toast/navigation
@@ -220,7 +229,7 @@ Common context (route/release/trace/safe actor)
   -> analytics adapter identity/consent
 
 Never:
-  business DTO + { logger, analytics, requestId, traceId, runtimeContainer }
+  business DTO + { logger, analytics, traceId, runtimeContainer }
 ```
 
 ---

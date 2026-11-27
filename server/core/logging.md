@@ -1,596 +1,161 @@
 # Logging
 
-> Runtime-agnostic operational logging contract, event ownership, and dependency-injection rules.
+> Operational logging with `Effect.log*`: what to log, where, at which level, under which names, and what must never be logged.
 
 ## Principles
 
-- Structured JSON logging for machine parsing
-- Human-readable output in development
-- Request correlation via namespaced request ID plus OpenTelemetry trace context
-- Sensitive data redaction
-- Log at appropriate levels and layers
-- Application code depends on `AppLogger`, not a concrete logging SDK
-- Product analytics uses a separate `ProductAnalytics` interface
-
-The Node.js reference adapter uses [Pino](../runtimes/nodejs/libraries/pino/README.md), but Pino is not part of the core contract.
-
-## Boundary
-
-Server logs exist for debugging and operations. They are not a product analytics stream.
+- Structured records for machines; readable output in development.
+- Every request-scoped record correlates to its trace ([Observability](./observability.md)).
+- Application code calls `Effect.log*`. It never imports a logging SDK and never receives a logger as a dependency. There is no `AppLogger` port: the `Logger` layer chosen at the composition root is the adapter.
+- Server logs are for debugging and operations. Product behavior goes to [Product Analytics](./product-analytics.md). Security and compliance actions go to a durable audit trail.
 
 | Server log | Product analytics |
 | --- | --- |
 | `Database connection failed` | `checkout_completed` |
 | `Request completed` | `feature_used` |
-| Operational log backend | Mixpanel, Google Analytics, or another analytics destination |
 
-Follow [Observability](./observability.md) for request/trace propagation and [Product Analytics](./product-analytics.md) for analytics events and vendor fan-out.
-
-## Logger Port and Dependency Injection
-
-Define a vendor-neutral port in the kernel:
+## Writing a Log
 
 ```typescript
-// shared/kernel/logger.ts
-
-export type LogFields = Record<string, unknown>;
-
-export interface AppLogger {
-  debug(fields: LogFields, message: string): void;
-  info(fields: LogFields, message: string): void;
-  warn(fields: LogFields, message: string): void;
-  error(fields: LogFields, message: string): void;
-}
+yield* Effect.logInfo("User created").pipe(
+  Effect.annotateLogs({
+    "otel.event.name": "user.created",
+    [APP_ATTRIBUTES.targetUserId]: user.id
+  })
+)
 ```
 
-The infrastructure layer adapts its chosen backend to `AppLogger` and enriches records from the active observability scope. Factories inject `AppLogger` into controllers, services, and use cases that produce meaningful operational logs.
+- The message is a short human sentence. Structured data goes in annotations, not in the message string.
+- `Effect.annotateLogs` applied to a larger effect annotates every log inside it. The authentication gate uses this to attach the actor once per request; the service that resolves tenancy attaches the organization.
+- `Effect.withLogSpan("label")` adds a named duration to every log inside the effect.
+- Logs emitted inside a span created by `Effect.fn` or `Effect.withSpan` belong to that span.
+- A failing log sink never fails the effect that logged.
 
-Rules:
+## Levels
 
-- Do not import a concrete logging SDK inside a controller, service, or use case.
-- Do not combine logger, analytics, and tracing methods in one service locator.
-- Inject `AppLogger` and `ProductAnalytics` separately when both are needed.
-- Inject a spy or no-op implementation in unit tests.
+| Level | Use for | Examples |
+| --- | --- | --- |
+| `logError` | Unexpected failures | Defects, exhausted retries, a dependency outage |
+| `logWarning` | Expected but notable failures, degraded paths | Analytics destination failed, webhook signature rejected |
+| `logInfo` | Request lifecycle and significant business events | Request completed, user created |
+| `logDebug` | Development detail | Intermediate state, decoded input shape |
 
-## Adapter Requirements
-
-Every runtime logger adapter must:
-
-- implement `AppLogger`;
-- emit structured records;
-- merge trusted request/trace correlation from the active observability scope after caller fields;
-- serialize errors with stack/cause for server-side diagnostics;
-- redact secrets and sensitive fields before export;
-- expose stable resource identity such as service and deployment environment;
-- never let logging failure change business behavior.
-
-Concrete configuration belongs to the runtime/library layer. See the [Node.js Pino Adapter](../runtimes/nodejs/libraries/pino/README.md).
-
-## Request Context Enrichment
-
-Establish request context once at the transport boundary. The logger adapter reads it for every record and maps runtime names to the canonical serialized names.
+Set the sink and threshold once, at the composition root, from configuration. The full layer is in [Observability](./observability.md#exporters):
 
 ```typescript
-await withRequestObservability(request, async () => {
-  appLogger.info(
-    {
-      "otel.event.name": "http.request.started",
-      "http.request.method": "POST",
-      "http.route": "/api/users",
-    },
-    "Request started",
-  );
-});
+Layer.mergeAll(
+  Logger.layer([Logger.consolePretty()]),                       // development
+  Layer.succeed(References.MinimumLogLevel, config.logLevel)
+)
 ```
 
-The resulting JSON uses `trace_id`, `span_id`, `trace_flags`, and `com.example.api.request.id`. Do not create per-request concrete logger children with `{ requestId, traceId, spanId }` in application code.
-
-## Log Levels
-
-| Level   | When to Use                               | Examples                                |
-| ------- | ----------------------------------------- | --------------------------------------- |
-| `error` | Unexpected failures, unhandled exceptions | Unknown errors, system failures         |
-| `warn`  | Expected errors, recoverable issues       | Known application errors, deprecations  |
-| `info`  | Request lifecycle, operational events     | Request start/end, user created         |
-| `debug` | Development details, verbose data         | Input/output bodies, intermediate state |
-
-```typescript
-log.error({ err }, "Unexpected database failure");
-log.warn({ "error.type": "USER_NOT_FOUND", [APP_ATTRIBUTES.targetUserId]: userId }, "User not found");
-log.info({ "otel.event.name": "user.created", [APP_ATTRIBUTES.targetUserId]: user.id }, "User created");
-log.debug({ input }, "Request input");
-```
+`Logger.layer` takes a list, so several sinks (stdout and OTLP export) can be active together.
 
 ## What to Log by Layer
 
-| Layer             | Log                                  | Level   |
-| ----------------- | ------------------------------------ | ------- |
-| Router/Middleware | Request start, end, duration, status | `info`  |
-| Router/Middleware | Request input (in development)       | `debug` |
-| Controller        | Nothing routinely; meaningful capability-boundary events only | — / `info` |
-| Error Handler     | Known application errors             | `warn`  |
-| Error Handler     | Unknown/unexpected errors            | `error` |
-| Services          | Significant business events          | `info`  |
-| Repositories      | Nothing                              | —       |
+| Layer | Log | Level |
+| --- | --- | --- |
+| HTTP server | One record per response with method, URL, status, duration. Built in; do not add your own. | info |
+| HTTP server | Defects, with the full cause | error |
+| Transport gate | Authentication and rate-limit rejections worth operating on | warning |
+| Controller | Nothing routinely | — |
+| Use case / service | Significant business events, once, where they happen | info |
+| Provider service | Outbound failures, retries exhausted | warning / error |
+| Repository | Nothing; queries are spans | — |
 
-## Request Lifecycle Logging
+Do not log an expected failure at every layer it passes through. Do not log request start separately; the span carries the start time.
 
-### Reference Transport Lifecycle
+## Event Naming
 
-Every transport must implement this start/completion/failure lifecycle once. The tRPC-shaped excerpt below illustrates the core contract; the canonical implementation details live in [tRPC Integration](../runtimes/nodejs/libraries/trpc/integration.md).
+Put a stable, low-cardinality event name in `otel.event.name`, past tense, dot-separated: `<entity>.<action>`.
 
-```typescript
-// shared/infra/trpc/trpc.ts
+| Event | When |
+| --- | --- |
+| `user.created`, `user.updated`, `user.deleted` | User lifecycle |
+| `user.logged_in`, `user.logged_out`, `user.session_exchanged` | Authentication |
+| `user.magic_link_requested`, `user.password_reset_requested`, `user.password_changed` | Credential flows; never log the email address |
+| `organization.created`, `organization.member.added`, `organization.member.removed` | Membership |
+| `payment.processed`, `payment.failed` | Payments |
+| `product_analytics.delivery_failed` | A destination rejected an event |
 
-import { initTRPC, TRPCError } from "@trpc/server";
-import {
-  AppError,
-  AuthenticationError,
-  type AppErrorKind,
-} from "@/shared/kernel/errors";
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-import type { Context, AuthenticatedContext } from "./context";
+Never put identifiers, outcomes, or free text in the event name.
 
-const t = initTRPC.context<Context>().create({
-  errorFormatter({ error, shape, ctx }) {
-    // ... error formatting
-  },
-});
+## Field Names
 
-export const router = t.router;
-export const middleware = t.middleware;
+Every annotation key is one of:
 
-const TRPC_CODE_BY_KIND = {
-  validation: "BAD_REQUEST",
-  authentication: "UNAUTHORIZED",
-  authorization: "FORBIDDEN",
-  not_found: "NOT_FOUND",
-  conflict: "CONFLICT",
-  business_rule: "UNPROCESSABLE_CONTENT",
-  rate_limit: "TOO_MANY_REQUESTS",
-  internal: "INTERNAL_SERVER_ERROR",
-  bad_gateway: "BAD_GATEWAY",
-  unavailable: "SERVICE_UNAVAILABLE",
-  timeout: "GATEWAY_TIMEOUT",
-} as const satisfies Record<AppErrorKind, string>;
+1. a registered OpenTelemetry attribute (`otel.event.name`, `error.type`, `user.id`, `http.route`, `code.function.name`);
+2. a constant from the application namespace (`APP_ATTRIBUTES.*`, see [Observability](./observability.md#application-attribute-namespace)).
 
-const appErrorMiddleware = t.middleware(async ({ ctx, next }) => {
-  try {
-    return await next({ ctx });
-  } catch (error) {
-    if (error instanceof AppError) {
-      throw new TRPCError({
-        code: TRPC_CODE_BY_KIND[error.kind],
-        message: error.message,
-        cause: error,
-      });
-    }
-    throw error;
-  }
-});
+Do not invent keys inline. Do not repeat trace or span identifiers in annotations; correlation is attached by the logger.
 
-/**
- * Logger middleware - request lifecycle tracing.
- * Defined inline to avoid circular dependency with middleware exports.
- */
-const loggerMiddleware = t.middleware(async ({ ctx, next, path, type }) => {
-  const start = Date.now();
+| Log type | Required | Optional |
+| --- | --- | --- |
+| Operational event | `otel.event.name`, primary entity identifier | Related entity identifiers |
+| Expected failure worth logging | `otel.event.name` or `error.type` (the error `_tag`) | Safe details |
+| Unexpected failure | The cause | `error.type` |
 
-  ctx.log.info(
-    {
-      "otel.event.name": "rpc.request.started",
-      "rpc.system": "trpc",
-      "rpc.method": path,
-      [APP_ATTRIBUTES.operationType]: type,
-    },
-    "Request started",
-  );
+Messages:
 
-  // Log input at debug level only in development
-  if (process.env.NODE_ENV !== "production") {
-    ctx.log.debug({}, "Request processing");
-  }
+- Business events: past tense ("User created", "Order shipped").
+- Failures: what failed ("Product analytics delivery failed").
+- Avoid "Starting...", "Done", and sentences that restate the annotations.
 
-  try {
-    const result = await next({ ctx });
-    const duration = Date.now() - start;
-
-    ctx.log.info(
-      {
-        "otel.event.name": "rpc.request.completed",
-        "rpc.system": "trpc",
-        "rpc.method": path,
-        [APP_ATTRIBUTES.operationType]: type,
-        [APP_ATTRIBUTES.durationMs]: duration,
-        [APP_ATTRIBUTES.operationOutcome]: "success",
-      },
-      "Request completed",
-    );
-
-    return result;
-  } catch (error) {
-    const duration = Date.now() - start;
-
-    ctx.log.info(
-      {
-        "otel.event.name": "rpc.request.failed",
-        "rpc.system": "trpc",
-        "rpc.method": path,
-        [APP_ATTRIBUTES.operationType]: type,
-        [APP_ATTRIBUTES.durationMs]: duration,
-        [APP_ATTRIBUTES.operationOutcome]: "error",
-      },
-      "Request failed",
-    );
-
-    throw error;
-  }
-});
-
-/**
- * Auth middleware - requires valid session.
- * Defined inline to avoid circular dependency.
- */
-const authMiddleware = t.middleware(async ({ ctx, next }) => {
-  if (!ctx.session || !ctx.userId) {
-    throw new TRPCError({
-      code: "UNAUTHORIZED",
-      message: "Authentication required",
-      cause: new AuthenticationError("Authentication required"),
-    });
-  }
-
-  return next({
-    ctx: ctx as AuthenticatedContext,
-  });
-});
-
-/**
- * Base procedure with central error mapping and logging.
- */
-const baseProcedure = t.procedure
-  .use(appErrorMiddleware)
-  .use(loggerMiddleware);
-
-/**
- * Public procedure - no authentication required
- */
-export const publicProcedure = baseProcedure;
-
-/**
- * Protected procedure - authentication required
- */
-export const protectedProcedure = baseProcedure.use(authMiddleware);
-```
-
-## Service-Level Operational Events
-
-Log significant business events in services.
+## Logging Failures
 
 ```typescript
-// modules/user/services/user.service.ts
-
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-
-export class UserService implements IUserService {
-  constructor(
-    private readonly repository: IUserRepository,
-    private readonly logger: AppLogger,
-  ) {}
-
-  async create(data: UserInsert, options?: TransactionOptions): Promise<User> {
-    const user = await this.createInternal(data, options);
-
-    this.logger.info(
-      {
-        "otel.event.name": "user.created",
-        "code.function.name": "UserService.create",
-        [APP_ATTRIBUTES.targetUserId]: user.id,
-      },
-      "User created",
-    );
-
-    return user;
-  }
-
-  async delete(id: string, options?: TransactionOptions): Promise<void> {
-    await this.deleteInternal(id, options);
-
-    this.logger.info(
-      {
-        "otel.event.name": "user.deleted",
-        "code.function.name": "UserService.delete",
-        [APP_ATTRIBUTES.targetUserId]: id,
-      },
-      "User deleted",
-    );
-  }
-}
+billing.charge(order).pipe(
+  Effect.tapCause((cause) =>
+    Effect.logError("Charge failed", cause).pipe(
+      Effect.annotateLogs({ "otel.event.name": "payment.failed", "error.type": "CardDeclined" })
+    ))
+)
 ```
 
-## Log Format Convention
+- Pass the `Cause` or error as an additional argument so the sink serializes its stack and nested causes. Do not stringify it into the message.
+- `tapCause` and `tapError` add context without changing the outcome. Use them at one meaningful boundary.
+- Defects that reach the HTTP server are logged there with the request span. Do not catch a defect only to log it.
 
-### Field Names
+## Sensitive Data
 
-Use constants for custom fields and literal names only for registered OpenTelemetry or backend transport fields:
+- Secrets are `Redacted` from the moment they are decoded (`Schema.Redacted`, `Config.Redacted`). A `Redacted` value prints as `<redacted>` in logs, causes, and JSON.
+- Never annotate or log passwords, tokens, API keys, authorization or cookie headers, session identifiers, full request or response bodies, payment details, or invitation tokens.
+- Prefer internal identifiers over personal data. Log a user id, not an email address or name.
+- Do not log a whole record, payload, or provider response for convenience. Pick the fields.
+- The HTTP server's request tracing redacts headers named in its redaction list; add application-specific secret header names there rather than logging around it.
+- Public error `message` text is not a place for diagnostics, and diagnostics are not a place for user-facing text ([Error Handling](./error-handling.md)).
 
-```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
+## Output
 
-appLogger.info(
-  {
-    "otel.event.name": "user.logged_in",
-    "code.function.name": "AuthService.completeLogin",
-    "user.id": user.id,
-    [APP_ATTRIBUTES.codeLayer]: "service",
-    [APP_ATTRIBUTES.operationName]: "user.login",
-  },
-  "User logged in",
-);
-```
-
-`level`, `time`, and `msg` in the examples are backend transport fields. `trace_id`, `span_id`, and the namespaced request-ID attribute are added by the adapter. See [Observability](./observability.md#canonical-correlated-json-record) for the authoritative mapping.
-
-### Required Fields by Log Type
-
-| Log Type | Required Fields | Optional Fields |
-|----------|-----------------|-----------------|
-| Request start | `otel.event.name`, transport semantic attributes | operation type/name |
-| Request end | `otel.event.name`, transport semantic attributes, namespaced duration/outcome | `error.type` |
-| Operational event | `otel.event.name`, primary entity semantic attribute | `code.function.name`, related entity IDs |
-| Known error | `err`, `error.type` | safe details |
-| Unknown error | `err` | `error.type` |
-
-Correlation fields are required on every request-scoped record, but the adapter supplies them; callers do not repeat them.
-
-### Message Format
-
-- **Request lifecycle**: Short verb phrase ("Request started", "Request completed")
-- **Business events**: Past tense describing what happened ("User logged in", "Order created")
-- **Errors**: The error message itself
-
-```typescript
-// Good messages
-log.info({ "otel.event.name": "rpc.request.started", "rpc.method": path }, "Request started");
-log.info({ "otel.event.name": "rpc.request.completed", "rpc.method": path }, "Request completed");
-appLogger.info({ "otel.event.name": "user.registered", [APP_ATTRIBUTES.targetUserId]: userId }, "User registered");
-appLogger.warn({ err, "error.type": error.code }, error.message);
-
-// Bad messages (avoid)
-log.info("Starting request processing...");  // Too verbose
-log.info("Done");                            // Too vague
-appLogger.info({ "otel.event.name": "user.registered" }, "A new user has been registered in the system"); // Too wordy
-```
-
-### Operational Event Naming Convention
-
-Use past tense, dot-separated format:
-
-```
-<entity>.<action>
-```
-
-Place this value in `otel.event.name` so a compatible non-OTLP JSON record can map to OpenTelemetry `EventName`. These records are operational breadcrumbs for debugging. If product reporting also needs the action, emit a separate typed `ProductEvent`; do not route the log record to analytics vendors.
-
-**Examples:**
-
-| Event                      | Description                   |
-| -------------------------- | ----------------------------- |
-| `user.created`             | New user registered           |
-| `user.logged_in`           | User logged in                |
-| `user.logged_out`          | User logged out               |
-| `user.updated`             | User profile updated          |
-| `user.deleted`             | User account deleted          |
-| `user.magic_link_requested`| Magic link email sent         |
-| `workspace.created`        | New workspace created         |
-| `workspace.member.added`   | Member added to workspace     |
-| `workspace.member.removed` | Member removed from workspace |
-| `payment.processed`        | Payment completed             |
-| `payment.failed`           | Payment failed                |
-
-### Auth Events
-
-Standard auth-related events:
-
-| Event | When | Fields |
-|-------|------|--------|
-| `user.registered` | New user created | namespaced target user ID |
-| `user.logged_in` | Successful login | `user.id` |
-| `user.logged_out` | User logged out | — |
-| `user.magic_link_requested` | Magic link sent | Avoid email address in logs |
-| `user.session_exchanged` | OAuth/magic link callback | `user.id` |
-| `user.password_reset_requested` | Password reset email sent | Avoid email address in logs |
-| `user.password_changed` | Password updated | `user.id` |
-
-## Error Logging
-
-Errors are logged by the error handler (see [Error Handling](./error-handling.md)).
-
-```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-
-// Known application error - warn level
-logger.warn(
-  {
-    err: error,
-    "error.type": error.code,
-    [APP_ATTRIBUTES.errorDetails]: error.details,
-  },
-  error.message,
-);
-
-// Unknown error - error level with full stack
-logger.error(
-  {
-    err: error,
-    "error.type": error.constructor.name,
-  },
-  "Unexpected error",
-);
-```
-
-The contextual `AppLogger` adds the namespaced request ID and active trace fields. Do not pass correlation identifiers manually.
-
-## Request Correlation Integration
-
-### Request ID Generation
-
-Generate or accept the application `requestId` at the transport boundary. OpenTelemetry owns `traceId` and `spanId`; application services do not pass them manually.
-
-```typescript
-// shared/infra/trpc/context.ts
-
-import { randomUUID } from "crypto";
-import { getTrustedRequestId } from "@/shared/infra/observability/request-id";
-
-export async function createContext({ req }: { req: Request }) {
-  const requestId = getTrustedRequestId(req.headers) ?? randomUUID();
-
-  return {
-    requestId,
-    userId: undefined, // Set by auth middleware
-  };
-}
-
-export type Context = Awaited<ReturnType<typeof createContext>>;
-```
-
-The tRPC context may expose the contextual `AppLogger` for transport middleware. Application services still receive the `AppLogger` port from their factories. Next.js, Express, and Hono establish the equivalent request scope in framework middleware or wrappers before invoking a controller. See [Next.js](../runtimes/nodejs/frameworks/nextjs/route-handlers.md), [Express](../runtimes/nodejs/frameworks/express/README.md), and [Hono](../runtimes/nodejs/frameworks/hono/README.md).
-
-## Sensitive Data Handling
-
-### Automatic Redaction
-
-The concrete logger adapter must redact common sensitive fields automatically. The Node.js Pino implementation is documented in [Pino Logger Adapter](../runtimes/nodejs/libraries/pino/README.md).
-
-### Manual Sanitization
-
-For cases where you need to log objects that might contain sensitive data:
-
-```typescript
-// shared/utils/sanitize.ts
-
-const SENSITIVE_KEYS = [
-  "password",
-  "token",
-  "authorization",
-  "creditcard",
-  "cardnumber",
-  "cvv",
-  "ssn",
-  "secret",
-];
-
-export function sanitize(value: unknown, seen = new WeakSet<object>()): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (seen.has(value)) return "[Circular]";
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitize(item, seen));
-  }
-
-  return Object.fromEntries(
-    Object.entries(value).map(([key, nested]) => {
-      const lowerKey = key.toLowerCase();
-      const sensitive = SENSITIVE_KEYS.some((part) => lowerKey.includes(part));
-      return [key, sensitive ? "[REDACTED]" : sanitize(nested, seen)];
-    }),
-  );
-}
-```
-
-Prefer explicit allowlisted fields even when sanitization is available. Test
-automatic redaction and this recursive fallback with the credential shapes used
-by the application.
-
-**Usage:**
-
-```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-
-log.debug(
-  { [APP_ATTRIBUTES.debugData]: sanitize(requestBody) },
-  "Processing data",
-);
-```
-
-## Log Output Examples
-
-### Development (Human-Readable Adapter Output)
-
-```
-[2026-08-15 10:30:45] INFO: Request started
-    otel.event.name: "http.request.started"
-    http.request.method: "POST"
-    http.route: "/api/users"
-    trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
-    span_id: "00f067aa0ba902b7"
-    com.example.api.request.id: "req-abc-123"
-
-[2026-08-15 10:30:46] INFO: User created
-    otel.event.name: "user.created"
-    code.function.name: "UserService.create"
-    com.example.api.target.user.id: "usr-789"
-    trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
-    span_id: "00f067aa0ba902b7"
-    com.example.api.request.id: "req-abc-123"
-```
-
-### Production (JSON)
+`Logger.consoleJson` emits one JSON object per record:
 
 ```json
-{"level":30,"time":1786761045000,"msg":"Request started","otel.event.name":"http.request.started","http.request.method":"POST","http.route":"/api/users","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","trace_flags":"01","com.example.api.request.id":"req-abc-123"}
-{"level":30,"time":1786761046000,"msg":"User created","otel.event.name":"user.created","code.function.name":"UserService.create","com.example.api.target.user.id":"usr-789","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","trace_flags":"01","com.example.api.request.id":"req-abc-123"}
+{"message":"User created","level":"INFO","timestamp":"2026-11-27T15:58:10.198Z","annotations":{"otel.event.name":"user.created"},"spans":{"register":0,"http.span":2},"fiberId":"#3"}
 ```
 
-## Observability Integration
+The built-in console formats do not include trace identifiers. Choose one of these for correlation:
 
-Request-scoped JSON logs include the configured namespaced request ID and, when tracing is enabled, `trace_id`, `span_id`, and `trace_flags`. Their runtime values come from async observability context and remain separate from `TransactionOptions`. See [Observability](./observability.md).
+- Export logs over OTLP. The OTLP log record carries the active trace and span identifiers. This is the default recommendation.
+- If the platform collects stdout JSON only, use the correlated stdout logger defined in [Observability](./observability.md#correlated-stdout-logs), which adds `trace_id` and `span_id`.
+
+`Logger.consolePretty()` is the development format. `Logger.toFile` and `Logger.batched` exist for file and batching sinks.
+
+## Testing
+
+Provide a recording logger layer when a log is itself a requirement, and assert on level and annotations, never on message text. See [Server Layer Testing](./testing-service-layer.md#logging-and-analytics).
 
 ## Checklist
 
-### Configuration
-- [ ] Concrete adapter configured with an appropriate log level
-- [ ] Pretty printing enabled in development
-- [ ] Sensitive fields redacted by the concrete adapter/exporter
-- [ ] Resource identity uses `deployment.environment.name` and `service.name`
-- [ ] `AppLogger` port defined independently from the logging backend
-- [ ] Controllers/services/use cases receive `AppLogger` through factories only when they emit meaningful operational events
+- [ ] No logging SDK import and no logger dependency in application code
+- [ ] Logger and minimum level are chosen once, at the composition root, from configuration
+- [ ] Production output is structured and trace-correlated (OTLP export or the correlated stdout logger)
+- [ ] Significant business events use `otel.event.name` with `<entity>.<action>` naming
+- [ ] Annotation keys are registered OpenTelemetry names or `APP_ATTRIBUTES` constants
+- [ ] Each failure is logged once, with its cause passed as data
+- [ ] Secrets are `Redacted`; no bodies, tokens, headers, or personal data in logs
+- [ ] No per-request "started" logs; no logs in repositories or routine controller paths
 
-### Request Tracing
-- [ ] Request ID generated at context creation (UUID)
-- [ ] Transport establishes async observability context once per request
-- [ ] Adapter maps runtime `requestId` to the configured namespaced log attribute
-- [ ] JSON trace correlation uses `trace_id`, `span_id`, and `trace_flags`
-- [ ] Logger middleware logs request start/end with duration
-- [ ] All procedures inherit central error mapping and logger middleware from `baseProcedure`
-- [ ] Request input logged at `debug` level only (not in production)
-
-### Operational Events
-- [ ] Services log significant business events at `info` level
-- [ ] Operational events use `otel.event.name` with a stable dot-separated value
-- [ ] Entity identifiers use registered semantic attributes when available (for example, `user.id`)
-- [ ] Auth events follow standard naming (`user.logged_in`, `user.registered`, etc.)
-- [ ] Message is past tense, concise ("User logged in", not "A user has logged in")
-
-### Error-Handling Checks
-- [ ] Error handler logs known errors at `warn` with `error.type` and safe details
-- [ ] Correlation fields come from `AppLogger`; callers do not pass them manually
-- [ ] Error handler logs unknown errors at `error` with full stack
-- [ ] Error message used as log message (not generic text)
-
-### Layer Rules
-- [ ] Routers: No logging (handled by middleware)
-- [ ] Services: Log business events
-- [ ] Repositories: No logging
-- [ ] Use cases: Log orchestration outcomes when they own the business action
-- [ ] No service/use case imports the concrete logger
-- [ ] Product analytics is emitted through `ProductAnalytics`, never through `AppLogger`
-
-## Standards References
+## References
 
 - [OpenTelemetry Logs Data Model](https://opentelemetry.io/docs/specs/otel/logs/data-model/)
-- [Trace Context in non-OTLP Log Formats](https://opentelemetry.io/docs/specs/otel/compatibility/logging_trace_context/)
 - [OpenTelemetry Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/)
-- [OpenTelemetry Attribute Naming](https://opentelemetry.io/docs/specs/semconv/general/naming/)

@@ -28,7 +28,7 @@ Preserve a cohesive existing convention during incremental work unless the user 
 | Business and cross-field validation | Feature/domain schema |
 | Server data cache | TanStack Query or selected server boundary |
 
-Keep the route registry and policies inside the deployable Next.js application. A workspace alone does not justify moving them into a package.
+Keep the route registry (`src/common/routing/app-routes.ts`) and policies (`route-policies.ts`) inside the deployable Next.js application. A workspace alone does not justify moving them into a package; extract a shared URL contract only when multiple deployables intentionally own the same public URL space.
 
 ## Internal Route Construction
 
@@ -47,11 +47,11 @@ Use the installed Next.js version's generated route validation when available. R
 
 Keep access classification colocated with routing but separate from `appRoutes`. Construction and request matching have different models, particularly for dynamic routes.
 
-Route policies may drive early request-boundary redirects and route-group/layout session checks. They do not replace authoritative ownership, tenant, role, or resource authorization in the server capability boundary. Match whole path segments and test similarly prefixed paths.
+Route policies classify families such as public, guest-only, protected, owner, and administrative routes. They may drive early request-boundary redirects and route-group/layout session checks. They do not replace authoritative ownership, tenant, role, or resource authorization in the server capability boundary. Match whole path segments and test similarly prefixed paths.
 
 ## Route Inputs
 
-Read path and search parameters in the smallest framework-owned page/layout boundary. Use the installed version's route-aware input types, parse the URL representation, apply domain or cross-field validation, and pass normalized input into feature components.
+Read path and search parameters in the smallest framework-owned page/layout boundary. Use the installed version's route-aware input types and request API (current releases deliver them asynchronously), parse the URL representation, apply domain or cross-field validation with an Effect `Schema` (input that does not decode is a not-found, not a crash), and pass normalized input into feature components. Feature components never learn whether a value came from a segment, query, header, or other framework source.
 
 nuqs owns query representation and serialization; domain schemas own business validity. Do not duplicate the same primitive conversion across both layers.
 

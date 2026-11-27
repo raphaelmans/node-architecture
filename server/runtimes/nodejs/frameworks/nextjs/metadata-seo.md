@@ -10,7 +10,8 @@
 
 ## `generateMetadata` Rules
 
-- Validate params before building metadata.
+- Decode params with the contract's schema before building metadata.
+- Read data through a controller on the shared runtime ([Route Handlers](./route-handlers.md#server-components)), with the same actor resolution as the page. Metadata must not reveal a resource the page would hide.
 - Return safe defaults for missing/unresolvable resources.
 - Keep canonical URL generation centralized.
 
@@ -33,6 +34,7 @@ For private app sections (`admin`, `owner`, authenticated areas), define robots/
 
 ## Operational Notes
 
-- Keep SEO logic in server files (`app/*`) only.
+- Keep SEO logic in server files (`app/*`) only. It is host code and never moves into controllers or services.
+- Build canonical and sitemap origins from validated configuration, not from request headers.
 - Avoid embedding product copy logic in low-level metadata utilities.
 

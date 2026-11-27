@@ -7,11 +7,11 @@ Use this slice when server work occurs in a workspace, consumes internal package
 Single-project and monorepo layouts preserve the same inward server flow:
 
 ```text
-framework adapter
-  -> framework-neutral controller
+transport handler
+  -> controller
     -> one service or one use case
-      -> repository/provider port
-        <- concrete adapter implementation
+      -> repository/provider service
+        <- layer implementing that port
 ```
 
 ```text
@@ -25,11 +25,15 @@ concrete infrastructure    module adapter                 packages/adapters/<mod
 configuration boundary     deployable composition         remains in apps/<server|worker>/
 ```
 
-A workspace package may contain several onion layers. Controllers may depend on wire contracts and application boundaries; services/use cases remain independent of transport shapes; concrete adapters import and implement inward-owned ports.
+A workspace package may contain several onion layers. Controllers may depend on wire contracts and application boundaries; services/use cases remain independent of transport shapes; adapter layers import and implement inward-owned ports.
+
+A contract package holds a module's contract definition: records, payload schemas, public errors, and its API group. The kernel's identifiers, actor, cross-module public errors, pagination schemas, and transport-gate keys form a contract package of their own that module contract packages may import. Contract packages are imported by browsers: they depend only on Effect's core, schema, and API definition modules, never on SQL, platform, or HTTP server modules, handler builders, layers, configuration, secrets, or a capability or adapter package. Gate keys are contract; gate implementations belong to the server application or an adapter package. The deployable that serves the API composes the groups into the root definition; client applications import the same definition to derive their client.
+
+A capability package owns controllers, use cases, services, and repository or provider ports as services, and exports a layer whose open requirements are those ports. An adapter package exports layers that satisfy them. Only a deployable application provides one to the other.
 
 ## Composition and Imports
 
-Deployable server/worker apps are graph endpoints. Their composition roots select concrete adapters and inject narrow `PrivateBuildConfig`/`ServerRuntimeConfig` values. Capabilities never import concrete adapters or apps. Packages never read a shared root environment, own deployable variable names, or receive the complete app environment. Task environment availability/cache identity remains separate from schema validation; publication/deployment side effects consume build outputs through separate execution that still runs when those outputs come from cache.
+Deployable server/worker apps are graph endpoints. Their composition roots merge capability layers, select adapter layers, and build infrastructure from their own `PrivateBuildConfig`/`ServerRuntimeConfig`; packages receive normalized options through layer constructors. All `effect` and `@effect/*` packages across the workspace stay on one release line. Capabilities never import concrete adapters or apps. Packages never read a shared root environment, own deployable variable names, or receive the complete app environment. Task environment availability/cache identity remains separate from schema validation; publication/deployment side effects consume build outputs through separate execution that still runs when those outputs come from cache.
 
 For a new monorepo module, activated capability and adapter roles use package placement by default, even with one deployable consumer. Unused roles remain absent. Preserve a cohesive existing app-local module for incremental operations unless the user explicitly requests migration; never create one package per operation or onion layer.
 

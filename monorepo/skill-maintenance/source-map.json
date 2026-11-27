@@ -10,7 +10,7 @@
         "monorepo/core/README.md",
         "monorepo/core/architecture.md"
       ],
-      "fingerprint": "3251d59dc9afbd588b86770f3b96e8c825fbf71430662578417f4b8ad52baa68"
+      "fingerprint": "b32f40b39eb938b2e3be07ec65cd6aeb6138108b4fe5240f684ec1c1702152ce"
     },
     "packages": {
       "reference": "monorepo/skill/references/packages.md",
@@ -19,7 +19,7 @@
         "monorepo/core/environment.md",
         "monorepo/core/package-boundaries.md"
       ],
-      "fingerprint": "cf9ac5e09c8b83add0a4d78309f05f8ed14288ef4f8a8e894970aab017ea78c2"
+      "fingerprint": "6e7cc97af42afbf5a8848c7aae3d8abaf98757ef6d9e58015e13139cd25ce62b"
     },
     "scaffolding": {
       "reference": "monorepo/skill/references/scaffolding.md",
@@ -29,7 +29,7 @@
         "monorepo/core/scaffolding.md",
         "monorepo/build-systems/turborepo/scaffolding.md"
       ],
-      "fingerprint": "39a32445b07f15623b116ca8b2f4009b93d69fe2a4713906824b482f7a297b23"
+      "fingerprint": "01be4ce4fa520366c57b327e62783e9ed86ece5f57dcb5f4056dc806a491e972"
     },
     "turborepo": {
       "reference": "monorepo/skill/references/turborepo.md",

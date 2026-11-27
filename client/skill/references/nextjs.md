@@ -2,7 +2,7 @@
 
 For local process setup, Portless, or concurrent worktree origins, coordinate with installed `$development nextjs` when available. Keep browser configuration ownership here. Development tooling supplies the existing app-origin variable before startup; application source and schemas stay unaware of the proxy. Preserve same-origin relative browser calls.
 
-Use this slice for Next.js App Router ownership, SSR/RSC boundaries, route params, access composition, environment variables, tRPC/Ky transport integration, realtime adapters, and Next.js-specific Vitest setup.
+Use this slice for Next.js App Router ownership, SSR/RSC boundaries, route params, access composition, environment variables, the API client runtime, in-process server prefetch and hydration, realtime adapters, and Next.js-specific Vitest setup.
 
 ## Contents
 
@@ -25,7 +25,9 @@ In a workspace, also load `workspace`. Treat all `src/*` paths below as relative
 - Route groups partition layouts and access policies; exact group names remain project-specific.
 - Parse and validate route params/search params in the smallest page/layout boundary, then pass typed values into feature components.
 - Keep a central `appRoutes` API for links and redirects, with a colocated route policy registry for access classification.
-- Keep fast request-boundary redirects and header propagation in the framework's current interception boundary, with authoritative session and authorization checks in the appropriate server boundary.
+- Keep fast request-boundary redirects and header propagation (such as `x-pathname`) in the framework's current interception boundary, with authoritative session and authorization checks in the appropriate server boundary. Route families are typically public, guest-only, protected, owner, and admin.
+- The application API is mounted by one catch-all route handler under `src/app/api/`; provider-managed auth routes, when selected, are mounted beside it.
+- Preserve the existing supported `next.config` module format; never put ESM syntax or top-level `await` in a CommonJS config.
 
 Resolve the installed version's route-param and search-param shapes at the page/layout boundary and keep route parsing out of feature components. Current official documentation owns whether those values are synchronous, asynchronous, or otherwise wrapped.
 
@@ -41,7 +43,7 @@ Do not load that leaf for unrelated environment, transport, realtime-provider, c
 
 SSR/RSC composes features; it does not bypass client boundaries. Server prefetch may use query options and hydration, but client components still consume feature/query APIs rather than transport primitives.
 
-Keep pathname, request ID, cookies, headers, and actor context at metaframework or transport boundaries. Do not add them to feature inputs unless the public business contract independently requires them.
+Keep pathname, cookies, headers, trace context, and actor context at metaframework or transport boundaries. Do not add them to feature inputs unless the public business contract independently requires them.
 
 ## Runtime Composition
 
@@ -55,7 +57,7 @@ common/runtime/request.ts
 
 Provider and feature runtime modules expose specific ports/accessors. They never construct hidden singletons or return the complete runtime container.
 
-Place shared client/server capability contracts in the resolved topology boundary: the local module path in one project or an activated contract package when cross-package. Both the framework route adapter or tRPC procedure and the client feature API import the same schema.
+Place the shared contract definition in the resolved topology boundary: the local module path in one project or an activated contract package when cross-package. The server implements it and the client's API client is generated from it.
 
 ## Transport Integration
 
@@ -65,26 +67,44 @@ The canonical chain remains:
 components -> query adapter -> featureApi -> clientApi -> network
 ```
 
-For tRPC:
+There is one transport, generated from the shared contract definition, and two execution paths that end in the same controller and the same feature model:
 
-- Construct the client/link inside the composition root.
-- Treat tRPC as transport; preserve `I<Feature>Api` for app-facing capabilities.
-- Use the installed tRPC integration's generated utilities for direct query hooks.
-- For feature API wrappers that require tRPC cache interop, use the installed integration's supported query-key adapter rather than reconstructing internal keys.
-- Keep direct tRPC-generated hooks inside feature hooks as an incremental compatibility mode and project normalized app-facing results.
+```text
+Browser:  hook -> featureApi -> API runner -> generated client (HTTP) -> mounted API -> controller
+Server:   page/layout -> feature server module -> server runtime -> controller   (no HTTP)
+```
 
-For Ky/route handlers:
+Browser path:
 
-- Construct Ky inside `createClientApi`.
-- Use same-origin relative paths in the browser and an absolute base URL for SSR only when required.
-- Decode the universal success/error envelope and preserve safe `requestId` metadata.
-- Parse the capability payload in `featureApi` and use plain key factories.
+- The core browser composition root (`createBrowserRuntime`, the cached `getBrowserRuntime`, and accessors such as `getUserApi`) applies unchanged; Next.js adds only deltas. The module is marked client-only (`import "client-only"`) and Server Components, route handlers, and server actions never import it. It builds the managed runtime lazily, on first use, never at module scope.
+- Use the same-origin mounted API (`baseUrl: "/api"`); take another origin from `BrowserBuildConfig`.
+- With a cookie session the client side of the authentication gate forwards the request unchanged (no token; `fetch` sends the cookie). With a bearer token it reads the current token at call time and never captures one at construction.
+- There is no API provider component. The server-state cache provider is the only data provider; hooks reach feature APIs through `api.runtime.ts` and import no Effect module.
+
+Server path:
+
+- A Server Component must not call the application's own API over HTTP. A server-only module per feature (`features/<feature>/server.ts`, marked `server-only`) runs the capability in process through `runServer` (`src/lib/shared/infra/run-server.ts`, owned by the server's Next.js route-handler guidance; coordinate with installed `$server`). `runServer` resolves the actor through `requireActor`, which is wrapped in React `cache` so one render resolves the session once, provides it as `CurrentActor`, and normalizes failures with the same `toAppError`, so it rejects with the same `AppError` type. Nothing request-scoped is stored in the server runtime.
+- Only Server Components, layouts, and route-level loaders import `server.ts`; hooks and components never do.
+- Call the controller, not a service or repository, so capability authorization is not bypassed.
+- Map with the same pure helper the browser feature API uses, and share the query key, so prefetched and browser-fetched data are interchangeable. Never place a record with server-only fields in the cache.
+
+Hydration:
+
+- Create a server-state cache client per request on the server; never share one across requests.
+- Dehydrated values and keys are plain serializable data, not decoded Effect values.
+- Give the browser cache client a non-zero default stale time so hydrated data is not refetched immediately.
+- Use an error-swallowing prefetch when the client may retry, and an error-propagating fetch when the page must react on the server (not found, forbidden) by branching on `AppError._tag`.
+- When both a server prefetch and a client hook exist, share the key and stale settings through the feature's `query-options.ts`; each side supplies its own query function.
+
+Mutations go through the browser path. A Server Action used for a progressive-enhancement form calls the same controller through the server runner and returns a plain serializable result, with a declared failure as `{ ok: false, _tag, message }`; it does not call the API over HTTP and returns neither Effect values nor `AppError` instances.
+
+Provider-managed auth clients and their mounted endpoints stay outside the contract definition and the generated client; the API client needs only the resulting cookie or token.
 
 For Supabase realtime, construct the client in the composition root, keep channels/status/filter mapping in the adapter, validate rows as unknown, and map them to domain events before React sees them. Database publication, grants, replica identity, and RLS remain reviewed server migrations.
 
 ## Environment and Tests
 
-Use one deployable-owned logical environment boundary with distinct typed surfaces: public `BrowserBuildConfig`, build-only private `PrivateBuildConfig`, `ServerRuntimeConfig`, and optional public `BrowserRuntimeConfig`. T3 Env is a supported outer Next.js adapter when detected or selected; it is never an inward architecture dependency.
+Use one deployable-owned logical environment boundary with distinct typed surfaces: public `BrowserBuildConfig`, build-only private `PrivateBuildConfig`, `ServerRuntimeConfig`, and optional public `BrowserRuntimeConfig`. T3 Env is a supported outer Next.js adapter when detected or selected; it is never an inward architecture dependency. Its executable schemas are Effect `Schema` values passed through the Standard Schema bridge (confirm against the installed version); otherwise decode an explicit object of statically referenced variables. Effect `Config` serves only the server runtime surface. A private variable read by any build path belongs to `PrivateBuildConfig` and the build's cache identity; reuse its field declaration if the server also consumes it.
 
 Detect the installed Next.js, environment-adapter, TypeScript, and module-system versions. Retrieve their current official documentation before choosing runtime maps, public-variable conventions, configuration-module syntax, import strategy, build-time validation wiring, schema split/unification, or standalone-output packaging. These implementation details must not be inferred from this skill, repository examples, or training memory.
 
@@ -94,7 +114,7 @@ Executable schemas are authoritative; `.env.example` is a checked projection of 
 
 Extend the core test contract with compatible React/Next.js integration, a Node-default environment, explicit browser-like opt-in for client tests, scoped fake configuration for import-time validation, and any server-only marker shim required by the installed runner/framework combination.
 
-The shim is not an import-safety check. Keep a Next.js build or equivalent boundary validation in CI.
+The shim is not an import-safety check. Keep a Next.js build or equivalent boundary validation in CI. Keep server-secret placeholders out of the global browser-like test setup so accidental server imports in client code still fail. Test `api.ts` with the shared `makeTestApi` helper and hooks by mocking `api.runtime.ts`; test a feature `server.ts` through its controller and mapping helper separately.
 
 ## Review Checklist
 
@@ -102,8 +122,10 @@ The shim is not an import-safety check. Keep a Next.js build or equivalent bound
 - Routing tasks load the routing convention leaf; unrelated Next.js tasks do not.
 - Feature code remains independent of route shape and transport providers.
 - Browser infrastructure is composed once; request context cannot leak through an SSR singleton.
-- Shared contracts are isomorphic and imported by both server and client boundaries.
-- tRPC or Ky stays behind the feature/data-flow architecture.
+- The shared contract definition is isomorphic; the server implements it and the client is generated from it.
+- The generated client and the managed runtime stay behind the feature/data-flow architecture; one client-only composition root builds the runtime lazily.
+- Server prefetch calls controllers in process through `runServer`, which resolves and provides the request's actor; no self-HTTP.
+- Browser and server paths share the mapping helper and the query key; prefetched models and keys are plain data.
 - Query/cache mechanics stay in feature hooks or sync modules.
 - Environment exposure and version-specific runtime wiring are explicit and validated at the lifecycle that consumes each value.
 - Split environment schemas preserve the client/server import boundary when variable names are sensitive.
@@ -113,11 +135,12 @@ The shim is not an import-safety check. Keep a Next.js build or equivalent bound
 ## Official Implementation References
 
 - [Next.js documentation](https://nextjs.org/docs)
-- [tRPC client documentation](https://trpc.io/docs/client)
+- [Effect documentation](https://effect.website/docs)
+- [TanStack Query advanced SSR](https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr)
 - [T3 Env for Next.js](https://env.t3.gg/docs/nextjs)
 - [Vitest guide](https://vitest.dev/guide/)
 
-Next.js owns routing, rendering, request-boundary, configuration, and build conventions; tRPC, T3 Env, and Vitest are documented specializations at their respective outer boundaries. Keep those roles and rationale while deriving their exact integration from the target versions.
+Next.js owns routing, rendering, request-boundary, configuration, and build conventions; the Effect-generated API client, T3 Env, and Vitest are documented specializations at their respective outer boundaries. Resolve exact Effect APIs from the installed version's bundled `AGENTS.md` and type declarations. Keep those roles and rationale while deriving their exact integration from the target versions.
 
 ## Derivation Sources
 

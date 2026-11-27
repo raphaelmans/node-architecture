@@ -30,7 +30,7 @@ Owns:
 
 Does not own:
 
-- transport (HTTP/tRPC)
+- transport (HTTP, the generated client, Effect programs)
 - reusable cache invalidation rules or direct query-key mechanics
 - direct logging or analytics vendor calls
 
@@ -41,8 +41,8 @@ A screen/business coordinator may own route-local sequencing such as `mutate -> 
 Owns:
 
 - query/mutation definitions
-- query keys (for non-tRPC adapters, defined in `src/common/query-keys/<feature>.ts`)
-- reusable cache utilities/invalidation (for tRPC adapters, via generated tRPC query utilities)
+- query keys (plain key objects defined in `src/common/query-keys/<feature>.ts`)
+- reusable cache utilities/invalidation
 - route-local cache-sync operations exposed to screen/business coordinators
 - invalidation / optimistic updates
 - combined loading/success/error composition for multiple query units
@@ -70,16 +70,16 @@ Does not own:
 
 Use this decision chain:
 
-1. Is this transport-specific (HTTP/tRPC/auth headers/retry wiring)?
-   - Put in `clientApi` or metaframework boundary docs.
-2. Is this endpoint-scoped request/response orchestration?
+1. Is this transport-specific (base URL, credential attachment, retry/timeout wiring)?
+   - Put in the `ApiClient` layer (`clientApi`) or metaframework boundary docs.
+2. Is this endpoint selection, argument mapping, or contract-to-model mapping?
    - Put in `src/features/<feature>/api.ts` (`featureApi`).
 3. Is this a serialized request/response contract shared with the server?
    - Put it in the resolved shared-contract boundary (`src/lib/modules/<module>/shared/contracts/` in one project or an activated contract package when cross-package).
-4. Is this an operational transport log or correlation field?
-   - Emit through `AppLogger` at `clientApi`; enrich context in the logging adapter.
-5. Is this a contract parsing/mapping diagnostic?
-   - Emit through injected `AppLogger` in `featureApi` without re-logging the transport failure.
+4. Is this an operational record for a failed API call (transport, contract, unexpected)?
+   - Emit once through `AppLogger` in the API runner; enrich context in the logging adapter.
+5. Is this error classification?
+   - It is `toAppError`, called only by the API runner. Do not classify in features.
 6. Is this a product event for a successful reusable mutation?
    - Emit through typed `ProductAnalytics` in the mutation/workflow owner after success.
 7. Is this cache/query behavior (keys, invalidation, optimistic update)?
@@ -102,43 +102,44 @@ Use a factory for dependency-heavy infrastructure with swappable adapters or run
 
 - `createAppLogger`
 - `createProductAnalytics`
-- `createClientApi`
-- `create<Feature>Api`
+- `makeRunApi` (over the one `ManagedRuntime` that provides `ApiClient`)
+- `make<Feature>Api`
 
 Assemble factories once in the client composition root. Browser dependencies are application-scoped. SSR dependencies are request-scoped only when they capture request context. Inject specific ports, never the complete runtime container.
 
-Do not add factories for React components, Zod schemas, pure helpers, or simple hooks.
+Do not add factories for React components, schemas, pure helpers, or simple hooks.
 
 ## Feature Module File Boundaries
 
 In `src/features/<feature>/`:
 
 - `hooks.ts`: query adapter (framework-specific)
-- `api.ts`: `I<Feature>Api` contract + `<Feature>Api` class + `create<Feature>Api` factory
-- `schemas.ts`: client-only form/UI schemas composed from shared input contracts
-- `types.ts`: shared feature types (non-DTO)
+- `api.ts`: `make<Feature>Api(run)` + `<Feature>Api` type
+- `schemas.ts`: client-only form/UI schemas composed from contract payload schemas
+- `types.ts`: feature models that differ from the decoded contract type
 - `domain.ts`: business rules (pure, deterministic)
-- `helpers.ts`: DTO-to-feature-model mapping and small pure utilities
+- `helpers.ts`: contract-to-feature-model mapping and small pure utilities
 
 ## Feature API Contract (Required)
 
 For each feature API:
 
-- define `I<Feature>Api` first
-- implement `class <Feature>Api implements I<Feature>Api`
-- expose `create<Feature>Api(deps)` factory
+- expose `make<Feature>Api(run: RunApi)` returning a plain object of functions
+- export its type as `<Feature>Api`; this is the port the query adapter depends on
+- every function returns a Promise and rejects only with `AppError`
+
+There is no `I<Feature>Api` interface, class, or injected `toAppError`. The generated client replaces hand-written transport and parsing; the API runner replaces per-feature normalization.
 
 Dependency rules:
 
-- inject transport boundary (`clientApi`)
-- inject error normalizer (`toAppError`)
-- inject `AppLogger` only when the feature API emits boundary-owned diagnostics
-- inject optional deterministic utilities only when needed (`clock`, `idFactory`)
+- the only injected dependency is `run`; reach the generated client through the `ApiClient` service inside the effect
+- keep `effect` imports inside `api.ts`, `schemas.ts`, and pure helpers that touch contract types
+- pass deterministic utilities (`clock`, `idFactory`) as extra factory arguments only when needed
 
 Testing rules:
 
-- unit test class behavior by mocking injected dependencies
-- query adapter tests mock `I<Feature>Api` (not transport providers)
+- unit test `api.ts` over a stubbed `fetch` so real contract decoding runs
+- query adapter tests replace the feature API (not transport providers)
 - domain helpers stay function-based and are tested without mocks
 - all test files live in `src/__tests__/` mirroring the source tree (never colocated)
 
@@ -158,8 +159,9 @@ More details: `client/core/domain-logic.md`.
 
 - Components never talk to HTTP directly.
 - Cache rules live in the query adapter layer.
-- Client and server import one shared Zod wire contract; client-only schemas compose it rather than copy it.
-- Zod parses at both network boundaries.
+- Client and server import one shared `HttpApi` contract built from Effect `Schema`; client-only schemas compose it rather than copy it.
+- The contract decodes at both network boundaries; neither side hand-writes parsing.
+- Query adapters and components never import `effect`.
 - Hook/query units follow single responsibility.
 
 ## Operational Logging and Product Analytics
@@ -186,17 +188,17 @@ Security and transport controls belong at metaframework/server boundaries, not i
 
 - CSRF/origin checks
 - rate limiting
-- request correlation metadata attachment (`requestId`, optional path metadata)
+- trace-context propagation (`traceparent`) and optional path metadata
 
 ## Naming Conventions (Core Contracts)
 
 Feature files:
 
-- `api.ts`: `I<Feature>Api` + `<Feature>Api` + factory
+- `api.ts`: `make<Feature>Api(run)` + `<Feature>Api` type
 - `hooks.ts`: query adapter hooks (framework-specific implementation)
-- `schemas.ts`: client-only form/UI schemas composed from shared input contracts
+- `schemas.ts`: client-only form/UI schemas composed from contract payload schemas
 - `domain.ts`: pure domain logic
-- `helpers.ts`: DTO-to-feature-model mapping + small pure transforms
+- `helpers.ts`: contract-to-feature-model mapping + small pure transforms
 
 Hook naming (for hook-based frameworks):
 
@@ -208,9 +210,9 @@ Rules:
 
 - `useQuery*` / `useMut*` must each own one server-state responsibility.
 - Composition belongs in `useMod*`, not in a single query/mutation hook.
-- Feature API classes stay in `api.ts` behind `I<Feature>Api`.
+- Feature API factories stay in `api.ts`; consumers depend on the `<Feature>Api` type.
 - Provider/vendor construction and singleton lifecycle stay in the composition root, not feature modules.
-- `domain.ts` / `helpers.ts` remain function-based (no feature API classes there).
+- `domain.ts` / `helpers.ts` remain pure functions (no IO there).
 
 ## Import and Colocation Rules
 
@@ -233,8 +235,8 @@ Colocation:
 - [ ] No direct transport calls from presentation components
 - [ ] Query/cache behavior is centralized in query adapter layer
 - [ ] Hook names follow `useQuery*` / `useMut*` / `useMod*` convention
-- [ ] `api.ts` follows `I<Feature>Api` + `<Feature>Api` + factory contract
-- [ ] Query adapters depend on `I<Feature>Api` (not direct transport clients)
+- [ ] `api.ts` follows the `make<Feature>Api(run)` contract and rejects only with `AppError`
+- [ ] Query adapters depend on the `<Feature>Api` type and import no `effect` module
 - [ ] Feature code imports `AppLogger` / `ProductAnalytics` ports, never provider SDKs
 - [ ] Operational records use stable event names and typed primitive attributes
 - [ ] Product events are typed and emitted only by the occurrence owner
@@ -245,6 +247,6 @@ Colocation:
 - [ ] Browser and request-contextual SSR lifetimes are explicit
 - [ ] Domain transforms follow precedence (`lib/modules/<module>/shared` first, then feature-local)
 - [ ] `domain.ts` / `helpers.ts` tests are pure (no mocks)
-- [ ] `api.ts` unit tests mock injected dependencies (`clientApi`, `toAppError`, logger when used)
+- [ ] `api.ts` unit tests stub `fetch` beneath the real `ApiClient` layer
 - [ ] Test files are in `src/__tests__/` mirroring source tree (not colocated)
 - [ ] Shared contracts are in `src/common/*` only when truly cross-feature

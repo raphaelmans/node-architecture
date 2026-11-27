@@ -16,9 +16,9 @@
         "client/core/scaffolding.md",
         "client/core/server-state-tanstack-query.md",
         "client/core/testing.md",
-        "client/core/validation-zod.md"
+        "client/core/validation-schema.md"
       ],
-      "fingerprint": "7800f9b5413e185b580b8d20abac95b89a741d23681d411ffdaff2d5b6f8cfb5"
+      "fingerprint": "b340fe078a341875e008d5af184fb7b88c8412bcd4062d57c0901369e0726b65"
     },
     "foundations": {
       "reference": "client/skill/references/foundations.md",
@@ -34,7 +34,7 @@
         "client/core/onboarding.md",
         "client/diagrams.md"
       ],
-      "fingerprint": "4de30a74c90853ae0615fc36eb211d1acdb59706f337d1c40529e87e2ce7f920"
+      "fingerprint": "40bdb360fe3ad5a8c31e7f39d86b376e42df8c64ef7d858d8590808e4ee6bd5d"
     },
     "workspace": {
       "reference": "client/skill/references/workspace.md",
@@ -49,7 +49,7 @@
         "monorepo/core/package-boundaries.md",
         "monorepo/core/scaffolding.md"
       ],
-      "fingerprint": "127dace3f2cae904494e0eb0147702cd08687f8e8ab343b381d2c892936bb688"
+      "fingerprint": "ff0f518653b76f2f39c70418288ebd796fd215e441b532d746a430d7645db76e"
     },
     "contracts": {
       "reference": "client/skill/references/contracts.md",
@@ -57,13 +57,13 @@
         "client/core/client-api-architecture.md",
         "client/core/domain-logic.md",
         "client/core/error-handling.md",
-        "client/core/validation-zod.md",
+        "client/core/validation-schema.md",
         "client/frameworks/reactjs/error-handling.md",
         "client/frameworks/reactjs/environment.md",
         "client/frameworks/reactjs/forms-react-hook-form.md",
         "monorepo/core/package-boundaries.md"
       ],
-      "fingerprint": "c95d6f60774c9dd2aa4044e69935e34d728a5fb274215f74478f3f81679f41b2"
+      "fingerprint": "6fa500044713c60b50cd5e4c20928816fc7f0a2d98110bacacd7b419a3e531ea"
     },
     "data-flow": {
       "reference": "client/skill/references/data-flow.md",
@@ -73,10 +73,9 @@
         "client/core/query-keys.md",
         "client/core/server-state-tanstack-query.md",
         "client/frameworks/reactjs/server-state-patterns-react.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/ky-fetch.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/trpc.md"
+        "client/frameworks/reactjs/metaframeworks/nextjs/api-client.md"
       ],
-      "fingerprint": "0779a7c9ee2b5ddde54b2bbede91922e297d95c95ad03d49d612af2bb4069e16"
+      "fingerprint": "085cd11824e79b968c9cc9fd5734f84c0f782d74a11766ab79886addb3f7b125"
     },
     "state-realtime": {
       "reference": "client/skill/references/state-realtime.md",
@@ -90,7 +89,7 @@
         "client/frameworks/reactjs/metaframeworks/nextjs/realtime-supabase.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/url-state-nuqs.md"
       ],
-      "fingerprint": "1b5bed9d29db7271f67b905d0b86e9b1f4dab156a282b2d0f364e1ef08c7defe"
+      "fingerprint": "73e3784016210e5e6e3d1d52e24f1ef7552ad9c2c0183b032ed97dd9e21acae3"
     },
     "telemetry": {
       "reference": "client/skill/references/telemetry.md",
@@ -101,11 +100,10 @@
         "client/core/logging.md",
         "client/core/product-analytics.md",
         "client/frameworks/reactjs/conventions.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/ky-fetch.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/overview.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/trpc.md"
+        "client/frameworks/reactjs/metaframeworks/nextjs/api-client.md",
+        "client/frameworks/reactjs/metaframeworks/nextjs/overview.md"
       ],
-      "fingerprint": "17eeefa560ae8ee7b79a407fd441e6930983aad38953a3e4db7047f54a377455"
+      "fingerprint": "d6245a729a6e82bca64311356a3cd38b651ed8dc76773c9a7850f8f9b5ab71fe"
     },
     "testing": {
       "reference": "client/skill/references/testing.md",
@@ -122,7 +120,7 @@
         "client/frameworks/reactjs/metaframeworks/nextjs/realtime-supabase.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/testing-vitest.md"
       ],
-      "fingerprint": "e6e597256d07d45e6072ba32b9d476b57bdfda50d830fe0b4d7c5fcd7cb09db9"
+      "fingerprint": "10dff3c2937c0bccea878214849b2398b445838b24ae82286524a5be33114a22"
     },
     "react": {
       "reference": "client/skill/references/react.md",
@@ -139,7 +137,7 @@
         "client/frameworks/reactjs/state-zustand.md",
         "client/frameworks/reactjs/ui-shadcn-radix.md"
       ],
-      "fingerprint": "7ed3593e2408df43c9a686cc62a23dfd9e872c0221ce12aa53314b3871eaf850"
+      "fingerprint": "77a94d6ded7a6843153f5467d70fe1aa683951ec35991bc16193b81a09aa73e3"
     },
     "nextjs": {
       "reference": "client/skill/references/nextjs.md",
@@ -147,17 +145,15 @@
         "client/frameworks/reactjs/metaframeworks/nextjs/README.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/environment.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/folder-structure.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/ky-fetch.md",
+        "client/frameworks/reactjs/metaframeworks/nextjs/api-client.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/overview.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/query-keys.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/realtime-supabase.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/routing-ssr-params.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/scaffolding.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/testing-vitest.md",
-        "client/frameworks/reactjs/metaframeworks/nextjs/trpc.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/url-state-nuqs.md"
       ],
-      "fingerprint": "b525d25b027137eaada6ead87ebe07c754344be593614da5345d6227ddb6d92c"
+      "fingerprint": "e7dbd8c747e1add8e394e60ca6a948fb737f6967c9b71ddeb912d135bba17907"
     }
   },
   "leaves": {
@@ -171,7 +167,7 @@
         "client/core/access-control.md",
         "client/frameworks/reactjs/access-control.md"
       ],
-      "fingerprint": "0967f59ea47c531f74c07fab70302ab8d1f5e4bfde181b4a744f019127a6233b"
+      "fingerprint": "989b9c16658a7ad86ee7f1bd7f20f5974d3889a75e872de3b6560e1307ed74c9"
     },
     "nextjs/access-control": {
       "parents": [
@@ -184,7 +180,7 @@
         "client/frameworks/reactjs/access-control.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/access-control.md"
       ],
-      "fingerprint": "ff1639e6ac69b6d2ac616f88cff053ae83bb05803261df6d12569f73d9f3f41a"
+      "fingerprint": "3c5cf6e14662d7fdbd1e681e95984028ae595ad9ba19bad69b331608eccf00fe"
     },
     "nextjs/routing": {
       "parents": [
@@ -198,7 +194,7 @@
         "client/frameworks/reactjs/metaframeworks/nextjs/routing-ssr-params.md",
         "client/frameworks/reactjs/metaframeworks/nextjs/url-state-nuqs.md"
       ],
-      "fingerprint": "61de0ae6a5c9b8f3400c63664a9fc3d064dc6b61a555d817edbf6a58e5e18434"
+      "fingerprint": "9d875404d4a258b23b4567ce5326382ea65921ab5df1adaee38efb06d2cf4822"
     },
     "react/shadcn": {
       "parents": [
@@ -208,7 +204,7 @@
       "sources": [
         "client/frameworks/reactjs/ui-shadcn-radix.md"
       ],
-      "fingerprint": "74aebcd0faa9b4b725071f823c423b084f49430c475647faec50aa405a479da8"
+      "fingerprint": "33c42a37e544baad1fee29c5bbc644cdf2bd8ed9a0e1e217b94ed58d862dc001"
     }
   }
 }

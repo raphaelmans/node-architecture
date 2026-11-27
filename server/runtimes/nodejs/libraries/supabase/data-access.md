@@ -1,41 +1,85 @@
 # Supabase Data-Access Convention
 
-Use when a repository directly uses Supabase's data API or database functions, or when Supabase Auth, Storage, or Realtime creates a relevant security boundary. Supabase is independent of [Drizzle](../drizzle/README.md): an application may use either or both. Hosting PostgreSQL on Supabase does not require its data API.
+Use when a repository calls Supabase's data API or database functions, or when Supabase Auth, Storage, or Realtime creates a relevant security boundary. It is independent of [Effect SQL](../effect-sql/README.md): an application may use either or both. Hosting PostgreSQL on Supabase does not require the data API.
+
+## When to Choose It
+
+Effect SQL over a direct connection is the default for server repositories: it gives real transactions and schema-decoded queries. Choose a data-API repository when the deployment cannot hold database connections, when the database must enforce row-level policy with the end user's identity, or when the operation already exists as a reviewed database function.
 
 ## Repository Boundary
 
-Application services depend on application-owned repository interfaces and records. A Supabase repository calls the SDK/data API directly, maps generated row/function types into application results, and translates known provider failures. Do not insert an ORM solely to satisfy the architecture or expose SDK builders, response wrappers, or generated database types inward.
+A Supabase repository is another layer for the same module-owned port. It calls the SDK, decodes the result into application records with `Schema`, and translates known provider failures. SDK builders, response wrappers, and generated database types stay inside the layer.
 
-User/session-bound clients are request-scoped. Privileged clients are explicitly named, server-only, and never the ordinary fallback when a user operation fails. Composition chooses credentials and verified identity; application services receive focused ports, not cookies, SDK clients, or environment objects.
+```typescript
+// modules/organization/repositories/invitation.repository.ts
+export class InvitationRepository extends Context.Service<InvitationRepository, {
+  accept(invitationId: InvitationId): Effect.Effect<AcceptedInvitation, InvitationNotAcceptable, CurrentAccessToken>
+}>()("app/organization/InvitationRepository") {
+  static readonly layerSupabase = Layer.effect(InvitationRepository, Effect.gen(function*() {
+    const supabase = yield* SupabaseClients
+    const decodeAccepted = Schema.decodeUnknownEffect(AcceptedInvitation)
 
-Using Supabase in a server repository does not authorize browser CRUD. If direct browser access is explicitly selected, table/view/function grants and RLS must enforce the complete public entrypoint contract. Keep application-server-only operations inaccessible through weaker data API paths.
+    const accept = Effect.fn("InvitationRepository.accept")(function*(invitationId: InvitationId) {
+      const token = yield* CurrentAccessToken
+      const { data, error } = yield* Effect.promise(() =>
+        supabase.forUser(token).rpc("accept_invitation", { invitation_id: invitationId }))
+      if (error?.code === "P0001") {
+        return yield* new InvitationNotAcceptable({ message: "This invitation can no longer be accepted." })
+      }
+      if (error !== null) {
+        return yield* Effect.die(error)
+      }
+      return yield* decodeAccepted(data).pipe(Effect.orDie)
+    })
+
+    return InvitationRepository.of({ accept })
+  }))
+}
+```
+
+- User-scoped calls take the token from `CurrentAccessToken`, so the requirement shows in the port's type ([integration](./integration.md#request-credentials)). If a port must stay identical across a SQL and a data-API implementation, make the method require it in both; the SQL layer simply does not read it.
+- The privileged client is a separate service and never a fallback when a user-scoped call fails.
+- Map the function's declared failure codes to domain errors by exact code. Every other error dies.
+- Decode results; do not cast generated types into application records.
+- Using Supabase in a server repository does not authorize browser CRUD. If direct browser access is selected, grants and row-level policy must enforce the complete public contract, and server-only operations must be unreachable through weaker data-API paths.
 
 ## Atomic Database Functions
 
-For a multi-write operation that must be atomic, define a purpose-specific repository method, such as accepting an invitation with membership and scoped assignments. Implement it as one database-function call containing all required database changes and preconditions. Do not expose a generic arbitrary-SQL RPC or pretend several SDK requests share a transaction.
+For a multi-write operation that must be atomic, define one purpose-specific repository method and implement it as one database-function call containing every change and precondition ([ADR 0007](../../../../../docs/adr/0007-use-atomic-repository-operations-where-transactions-cannot-be-shared.md)). Do not expose a generic SQL RPC. Each data-API request is its own database transaction and never joins `sql.withTransaction` ([Transactions](../../../../core/transaction.md)).
 
-The service/use case owns the operation's policy and result contract. The function enforces that contract at the atomic boundary, including authorization-critical checks that can race: recipient/identity, eligible membership, scope relationship, invitation state/expiry, owner preservation, and allowed grants as applicable. An earlier application check or a caller-supplied `authorized: true` is insufficient.
+- The service or use case owns the operation's policy and result contract. The function enforces it at the atomic boundary, including authorization-critical checks that can race: recipient identity, eligible membership, scope relationship, invitation state and expiry, owner preservation, and allowed grants. An earlier application check or a caller-supplied `authorized: true` is insufficient.
+- A user-callable function takes identity from the database's verified request context, never from an actor id in its arguments. A server-only privileged function may receive a server-verified actor through a restricted boundary and still enforces its preconditions.
+- Prefer invoker execution. If elevated execution is required, justify it, set a safe explicit search path, qualify objects, restrict execute grants, and test the privilege boundary. A function does not automatically inherit table row-level protections.
+- Function definitions, grants, and policies are reviewed migrations kept beside the repository that calls them.
+- Fail by raising, so the transaction rolls back. Never catch a failure inside the function and return success after partial writes.
+- Design for ambiguous network outcomes: make the operation idempotent or give it an idempotency key.
+- Write required audit and outbox rows inside the same function. Email, storage, and other external effects are outside it.
 
-Verify identity from the trusted request context for user-callable functions; do not trust an actor ID supplied by the browser. A server-only privileged operation may receive a server-verified actor through a restricted boundary, but still enforces the operation's declared preconditions. Functions and RLS implement the application-owned policy, not a competing business model.
+## Coexistence
 
-Prefer invoker execution. If elevated execution is genuinely required, justify it, use a safe explicit search path and qualified objects, restrict execution grants, and test the privilege boundary. Do not assume a function automatically inherits the desired table RLS protections. Maintain function definitions, grants, and policies as reviewed migrations alongside their repository contract.
+Data-API and Effect SQL repositories can coexist with explicit ownership per operation and per schema object. Work that spans both is one purpose-specific database function or an outbox handoff ([Transactions](../../../../core/transaction.md)).
 
-Return failures so the transaction rolls back; do not catch a failure and return success after partial writes. Preserve retry/idempotency behavior for ambiguous network outcomes. Persist required audit/outbox intent in that same atomic operation; email, storage, and other external effects do not participate in its database transaction.
+If adopting Better Auth later, select its database adapter independently and reassess how verified identity reaches row-level policy, Storage, and Realtime. Better Auth sessions are not Supabase access tokens. Avoid two writable membership authorities.
 
-## Coexistence and Future Authentication
+## Verification
 
-Direct Supabase and Drizzle repositories can coexist with explicit operation and schema ownership. A Supabase HTTP call cannot participate in a Drizzle callback transaction. Coordinate mixed-system workflows with a purpose-specific single-database operation or an explicit compensating/outbox workflow, not a fake shared context.
+Test through the real user-scoped and privileged access paths, against a local Supabase stack or a disposable project: cross-organization ids, direct RPC bypass attempts, forged actor arguments, revocation, unauthorized grants, rollback after a mid-function failure, replay, and concurrent acceptance or last-owner changes. Verify result decoding and error translation. Service and use-case tests provide an in-memory layer for the port.
 
-If adopting Better Auth later, select its documented database adapter independently of business repositories. Reassess how verified identity reaches Supabase RLS, Storage, and Realtime; Better Auth sessions are not automatically Supabase access tokens. Preserve or deliberately map identity references and avoid two writable membership authorities.
+## Checklist
 
-## Verification and Sources
+- [ ] Supabase repository is a layer for an application-owned port and returns decoded application records
+- [ ] User-scoped by default; privileged client only in named layers
+- [ ] Each atomic multi-write operation is one database function with its preconditions inside
+- [ ] Identity comes from verified context, not arguments
+- [ ] Functions, grants, and policies are reviewed migrations
+- [ ] Declared failure codes map to domain errors; everything else dies
+- [ ] No operation mixes data-API calls and `sql.withTransaction` expecting atomicity
 
-Test via actual user-scoped and privileged access paths: cross-organization IDs, direct RPC bypass attempts, forged actor input, revocation, unauthorized grants, rollback, replay, and concurrent acceptance/last-owner changes. Verify generated type/result mapping and safe provider-error translation.
+## Sources
 
 - [Supabase database functions](https://supabase.com/docs/guides/database/functions)
 - [PostgREST transaction semantics](https://docs.postgrest.org/en/stable/references/transactions.html)
 - [Supabase RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
 - [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
-- [Better Auth Supabase migration](https://better-auth.com/docs/guides/supabase-migration-guide)
 
-Resolve exact SDK calls, credential taxonomy, SQL security syntax, grants, schema exposure, and migrations from matching official documentation. There is no separate PostgreSQL leaf or copied database manual.
+Resolve exact SDK calls, credential taxonomy, SQL security syntax, grants, schema exposure, and migrations from matching official documentation.

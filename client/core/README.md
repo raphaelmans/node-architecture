@@ -14,7 +14,7 @@ Use this order for a new project or contributor onboarding:
 5. `client/core/folder-structure.md`
 6. `client/core/composition-root.md`
 7. `client/core/client-api-architecture.md`
-8. `client/core/validation-zod.md`
+8. `client/core/validation-schema.md`
 9. `client/core/domain-logic.md`
 10. `client/core/query-keys.md`
 11. `client/core/server-state-tanstack-query.md`
@@ -33,24 +33,29 @@ Then read framework details:
 
 ## Key Decisions (Defaults)
 
-- Query keys follow an explicit split: direct tRPC hooks use generated `@trpc/react-query` keys/utils, `IFeatureApi` wrappers may use `buildTrpcQueryKey` for interop, and non-tRPC adapters use plain key objects in `src/common/query-keys/*`.
-- Transport/provider failures normalize from `unknown` to `AppError`; known response-decoding failures become `kind: "contract"`, while `kind: "validation"` remains user-correctable input.
+- Effect replaces the client's contract, transport, and error layers only. React, TanStack Query, forms, stores, and UI are unchanged, and query adapters and components never import `effect`.
+- `clientApi` is the `HttpApiClient` generated from the shared `HttpApi` definition, exposed as the `ApiClient` service on one `ManagedRuntime`.
+- Query keys are plain structured key objects in `src/common/query-keys/*`.
+- Every failed API call is normalized once, at the API runner, to an `AppError` whose `_tag` is the server's declared error tag or a client tag (`NetworkError`, `InvalidRequest`, `ContractViolation`, `Unexpected`).
 - Toast usage is facade-first; feature code should not import toast providers directly.
 - Operational logging uses an OpenTelemetry-shaped `AppLogger`; `debug` is the local browser sink and Sentry is an optional filtered remote sink.
 - Product analytics uses a separate typed `ProductAnalytics` port with consent-aware vendor adapters.
-- Feature APIs use `I<Feature>Api` + `class <Feature>Api` + `create<Feature>Api` for testable boundaries.
-- A client composition root owns `createAppLogger`, `createProductAnalytics`, `createClientApi`, and feature API factories plus their runtime lifetimes.
-- Public request/response contracts have one Zod source in the resolved shared-contract boundary: `src/lib/modules/<module>/shared/contracts/` in the single-project topology or an activated contract package in the monorepo topology.
-- Client form schemas compose shared input contracts; client feature models remain separate from wire DTOs and ORM entities.
+- Feature APIs are `make<Feature>Api(run)` factories returning Promise-based functions; the `<Feature>Api` type is the port.
+- A client composition root owns `createAppLogger`, `createProductAnalytics`, the API `ManagedRuntime` and runner, and feature API factories plus their runtime lifetimes.
+- Public request/response/error contracts have one Effect `Schema` source, the `HttpApi` definition, in the resolved shared-contract boundary: `src/lib/modules/<module>/shared/contracts/` in the single-project topology or an activated contract package in the monorepo topology.
+- Client form schemas compose contract payload schemas; client feature models exist only where they differ from the decoded contract type.
 - Domain transforms use ownership precedence: the module's isomorphic shared boundary first, then the client feature. In a monorepo, extract an optional domain package only for genuine cross-runtime/package reuse.
 
 ## Common Mistakes
 
-- Putting HTTP or tRPC calls directly in presentation components.
+- Calling `fetch`, the `ApiClient`, or an Effect runtime directly in components or hooks.
+- Importing `effect` in query adapters or components.
+- Hand-writing endpoint paths or response parsing instead of using the generated client.
+- Adding Zod, tRPC, or a hand-rolled HTTP wrapper beside the contract.
 - Mixing cache invalidation logic into route/presentation layers.
 - Creating feature state stores for server data that should stay in query cache.
 - Copying server request/response types into a client feature instead of importing the shared contract.
-- Importing ORM entities or server-only `dtos/` into browser code.
+- Importing services, repositories, layers, or other server-only modules into browser code.
 - Importing `debug`, Sentry, or an analytics vendor directly inside feature code.
 - Routing product analytics through operational logs or reporting the same error at multiple layers.
 - Creating hidden singletons inside feature modules or injecting the complete runtime container.
@@ -70,13 +75,13 @@ Rule:
 | [Architecture](./architecture.md) | Core principles and boundaries |
 | [Conventions](./conventions.md) | Layer ownership + decision flows |
 | [Folder Structure](./folder-structure.md) | Directory and feature starter contracts |
-| [Composition Root](./composition-root.md) | Infrastructure factories, DI, browser/SSR lifetimes |
+| [Composition Root](./composition-root.md) | Infrastructure factories, API runtime, browser/SSR lifetimes |
 | [Configuration Boundaries](./configuration.md) | Browser build/runtime surfaces, schema authority, and narrow injection |
 | [Client API Architecture](./client-api-architecture.md) | `components -> query adapter -> featureApi -> clientApi` call flow |
-| [Zod Validation](./validation-zod.md) | Schema boundaries + normalization |
+| [Schema Validation](./validation-schema.md) | Effect Schema boundaries + normalization |
 | [Domain Logic](./domain-logic.md) | Shared vs client-only transformations |
 | [Server State](./server-state-tanstack-query.md) | TanStack Query playbook |
-| [Query Keys](./query-keys.md) | Query key conventions (tRPC + non-tRPC) |
+| [Query Keys](./query-keys.md) | Plain structured query key conventions |
 | [State Management](./state-management.md) | Conceptual state decision guide |
 | [Permission-Aware UX](./access-control.md) | Safe scoped access state and server-authoritative decisions |
 | [Error Handling](./error-handling.md) | Error taxonomy + handling rules |

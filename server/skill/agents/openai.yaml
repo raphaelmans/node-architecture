@@ -1,4 +1,4 @@
 interface:
   display_name: "Server Architecture"
-  short_description: "Apply or scaffold modular server architecture"
-  default_prompt: "Use $server to route or scaffold this task through the relevant server architecture slices, deriving unlisted runtime/framework integrations from repository evidence and current official resources."
+  short_description: "Apply or scaffold Effect-native server architecture"
+  default_prompt: "Use $server to route or scaffold this task through the relevant server architecture slices for an Effect-based TypeScript server, resolving exact Effect APIs from the installed version and deriving unlisted host or provider integrations from repository evidence and current official resources."

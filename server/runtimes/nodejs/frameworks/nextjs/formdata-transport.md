@@ -1,62 +1,51 @@
-# FormData Transport (Next.js + tRPC)
+# FormData Transport (Next.js)
 
-> Metaframework-level transport rules for non-JSON payloads.
+> Multipart payloads are declared in the contract like any other payload. There is no separate upload transport to configure.
 
-## Why This Is Here
+## Contract
 
-`FormData`, `File`, and `Blob` handling depends on transport/runtime behavior, so it belongs in Next.js metaframework docs (not core).
+```typescript
+import { Schema } from "effect"
+import { Multipart } from "effect/http"
+import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 
-## Client Transport Split
-
-When using `@trpc/react-query`, route non-JSON payloads to non-batched links:
-
-- JSON payloads -> `httpBatchLink`
-- Non-JSON payloads -> `httpLink`
-
-```ts
-splitLink({
-  condition: (op) => isNonJsonSerializable(op.input),
-  true: httpLink({ url: "/api/trpc" }),
-  false: httpBatchLink({ url: "/api/trpc" }),
-});
+HttpApiEndpoint.post("uploadAvatar", "/avatar", {
+  payload: Schema.Struct({
+    file: Multipart.SingleFileSchema
+  }).pipe(HttpApiSchema.asMultipart()),
+  success: Schema.Struct({ url: Schema.String })
+})
 ```
 
-## Server Parsing
+The server parses the multipart body and persists file parts to temporary files that are removed when the request ends. The handler receives a decoded payload whose file fields describe those files. The generated client sends `FormData` for this endpoint.
 
-Use `zod-form-data` for a public FormData input in the owning module's `shared/contracts/` directory:
-
-```ts
-import { zfd } from "zod-form-data";
-
-export const UploadInputSchema = zfd.formData({
-  entityId: zfd.text(z.string().uuid()),
-  file: zfd.file(),
-});
-```
+No transport-specific link, batching rule, or form-data parsing helper is needed.
 
 ## Validation Boundary
 
-- The shared input contract validates the public wire shape and serializable/file-level constraints.
-- The framework adapter normalizes framework-specific multipart details, validates the shared input, then calls the capability controller.
-- Domain/service layer validates business rules.
-- Storage adapter handles provider upload concerns.
+- The contract validates the wire shape: required parts, text fields, and file presence.
+- Size and part-count limits are transport configuration. Set them once for the API and tighten per endpoint where needed; resolve the current limit options from the installed `effect/http` `Multipart` module.
+- The controller or service validates business rules: allowed content types for this operation, ownership of the target entity, quotas. Check the actual content, not only the client-declared MIME type, when the file is security-relevant.
+- A storage provider service performs the upload ([Supabase storage](../../libraries/supabase/integration.md#storage) is one implementation). The controller passes it a path or stream, not a framework object.
 
-For storage integration examples:
+## Host Limits
 
-- `../../libraries/supabase/integration.md`
+Next.js and the hosting platform impose their own request body limits ahead of the application, and serverless platforms often cap bodies at a few megabytes. Check the installed version's and platform's limits. For files that can exceed them, do not proxy bytes through the API: have a controller issue a short-lived signed upload URL from the storage provider, let the client upload directly, and confirm the object in a second call.
 
-## tRPC v11 Note
+## Server Actions
 
-tRPC v11 supports non-JSON content types natively; custom FormData transformers are generally unnecessary when link splitting is configured correctly.
+A server action that receives `FormData` extracts the fields, decodes them with the same payload schema or a form-specific schema composed from it, then calls the controller through the shared runtime ([Route Handlers](./route-handlers.md#server-actions)).
 
 ## Do / Don't
 
 Do:
 
-- Keep upload limits and allowed MIME types centralized.
-- Return typed errors with request correlation metadata.
+- Keep upload limits and allowed content types centralized.
+- Return declared errors (`FileTooLarge`, `UnsupportedFileType`) so clients can react.
+- Store the object first and record it second, with compensation if the record write fails.
 
 Don't:
 
-- Batch FormData operations.
-- Parse raw multipart payloads inside service/business layers.
+- Parse multipart bodies in services.
+- Trust the file name or declared content type for storage paths or security decisions.
+- Hold a database transaction open while uploading.

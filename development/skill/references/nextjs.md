@@ -1,8 +1,8 @@
 # Next.js Local Development
 
-Read [Portless integration](portless.md) for shared installation, worktree identities, child environment, workspace orchestration, and peer-origin wiring. This mapping owns Next.js startup and configuration materialization.
+Read [Portless integration](portless.md) for shared installation, worktree identities, child environment, workspace orchestration, and peer-origin wiring. This mapping owns Next.js startup and configuration materialization. For a separate Node.js API process, also read [Node.js servers](nodejs.md) and verify same-checkout peer origins.
 
-Inspect the actual Next.js environment boundary and existing application-origin variable. Reuse it for local callbacks and absolute links. Development startup maps the tool-resolved origin into that same variable before launching Next.js; application code and schemas stay unaware of Portless. Do not add a second public origin variable or configuration abstraction merely for this tool.
+Inspect the actual Next.js environment boundary and existing application-origin variable (for example `NEXT_PUBLIC_APP_URL`, or whichever name already owns that contract). Reuse it for local callbacks and absolute links. Development startup maps the tool-resolved origin into that same variable before launching Next.js; application code and schemas stay unaware of Portless. Do not add a second public origin variable or configuration abstraction merely for this tool.
 
 If bridging is required, place it in development tooling after the proxy has supplied the child environment. Preserve the original command, arguments, assigned port, signals, and exit behavior. Parent-shell interpolation can happen too early. Use [Next.js environment documentation](https://nextjs.org/docs/app/guides/environment-variables) applicable to the target version to verify precedence and browser materialization; values cannot be assumed to update after the process or artifact has already captured them.
 

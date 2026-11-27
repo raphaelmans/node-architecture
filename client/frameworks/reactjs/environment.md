@@ -43,8 +43,8 @@ Map external names to normalized fields before React sees them. Supply focused c
 ```text
 PUBLIC_API_ORIGIN
   -> BrowserBuildConfig.apiOrigin
-  -> createClientApi({ baseUrl: apiOrigin })
-  -> ClientApi provider
+  -> ApiClient.layer({ baseUrl: apiOrigin, getToken })
+  -> ManagedRuntime owned by the composition root
 ```
 
 Do not expose a complete environment/configuration object through React context. A capability that loads `BrowserRuntimeConfig` owns that loading state and passes only the values or ports its children require.

@@ -1,115 +1,105 @@
 # Node.js Server Scaffolding
 
-This guide implements the [server scaffolding contract](../../core/scaffolding.md) for an existing Node.js repository. It is a known specialization, not a requirement for other runtimes or languages.
+This guide implements the [server scaffolding contract](../../core/scaffolding.md) for a Node.js repository on the Effect branch.
 
-When Node.js is inside a workspace, apply server roles within the resolved app/capability/adapter packages. `$monorepo` coordinates package creation, exports, workspace dependency edges, task ownership, and cross-package atomicity before Node.js-specific files are written.
+Inside a workspace, apply server roles within the resolved app, capability, and adapter packages. `$monorepo` coordinates package creation, exports, dependency edges, task ownership, and cross-package atomicity before Node.js files are written.
 
 ## Preflight
 
 In addition to core preflight:
 
-1. Detect the installed Node.js version, JavaScript or TypeScript mode, module format, package manager, workspace package, source root, aliases, and build output.
-2. Detect the web framework/transport, runtime host, validation, error/envelope, logging, observability, authentication, persistence, transaction, API-description/RPC, and test infrastructure.
-3. Inspect the lockfile and installed type declarations for exact current state.
-4. Retrieve version-applicable official documentation for Node.js, the selected framework, and every activated package when configuration, lifecycle, module loading, peer compatibility, or deployment behavior affects the scaffold.
+1. Detect the installed Node.js version, TypeScript configuration, module format, package manager, workspace package, source root, aliases, and build output.
+2. Detect the installed `effect` version and every `@effect/*` package. All must be on the same release line. Read `node_modules/effect/AGENTS.md` and the type declarations for that version before generating code; several modules used here are marked unstable.
+3. Detect the host (standalone or a host framework), authentication provider, persistence, and test infrastructure.
+4. Inspect the lockfile for exact current state.
+5. Retrieve version-applicable official documentation for Node.js, the host, and every activated provider when configuration, lifecycle, module loading, or deployment behavior affects the scaffold.
 
-JavaScript and TypeScript repositories may both apply the core contract. Preserve the repository's established language mode; do not add TypeScript or convert module format merely to match examples.
+Effect requires TypeScript with `strict` enabled. Do not scaffold into a JavaScript-only repository or one that cannot enable `strict`; report the blocker instead.
+
+A repository without Effect follows the [core rule](../../core/scaffolding.md#scope-and-commands): stop and report. Once the user has approved adopting Effect, scaffold new modules beside the existing server code and bridge at the edge ([migration note](./frameworks/README.md)); never convert existing modules implicitly.
 
 ## Canonical Role Mapping
 
-Adaptive mode preserves compatible placement. For a TypeScript repository that explicitly requests the documented Node.js canonical layout, map roles to:
+Adaptive mode preserves compatible placement. The canonical single-project layout is the [core folder structure](../../core/README.md#folder-structure-single-project-mapping). Node.js adds:
 
 ```text
 src/
-├── lib/
-│   ├── shared/
-│   │   ├── kernel/             # errors, logger, response, ports
-│   │   └── infra/              # runtime adapters and composition
-│   └── modules/<module>/
-│       ├── shared/contracts/
-│       ├── controllers/
-│       ├── services/
-│       ├── use-cases/          # capability-driven only
-│       ├── repositories/       # persistence-driven only
-│       ├── providers/          # integration-driven only
-│       └── factories/
-└── __tests__/                  # mirrors generated boundaries
+├── main.ts                          # standalone entrypoint: Layer.launch + NodeRuntime.runMain
+└── lib/shared/infra/
+    ├── http/routes.ts               # merged Routes layer: HttpApi + provider-managed routes
+    ├── runtime.ts                   # memo map, ManagedRuntime, web handler (host frameworks, serverless)
+    ├── run-server.ts                # requireActor + runServer (Next.js host only)
+    └── migrations/<id>_<name>.ts    # Effect SQL migrations
 ```
-
-Framework entrypoints use the selected adapter specialization. JavaScript repositories adapt extensions and type mechanisms without changing role ownership.
 
 ## Infrastructure Concern Resolution
 
-Prefer compatible existing packages and primitives. When absent and required, verify current versions and peers before proposing an exact installation:
-
-| Infrastructure concern | Node.js specialization |
+| Concern | Node.js mapping |
 | --- | --- |
-| Runtime wire validation | Repository standard; Zod is the documented TypeScript default |
-| Test tooling | Existing runner; Vitest is the documented TypeScript fallback |
-| Operational logging | Existing logger; otherwise structured `console` behind `AppLogger` |
-| Request/trace context | `AsyncLocalStorage` when supported by the installed Node.js version |
-| Request IDs | `crypto.randomUUID` when supported by the installed Node.js version |
-| Outbound HTTP | Existing client; otherwise Node's supported `fetch` behind a provider port |
-| Persistence | Existing ORM/database; new production selection requires approval |
-| Framework adapter | Detected framework or evidence-derived adapter |
-| API description/RPC | Existing or explicitly requested OpenAPI/tRPC integration |
-| Product analytics | Existing/requested provider behind `ProductAnalytics` |
+| Wire validation and contracts | `Schema` inside the `HttpApi` definition |
+| Dependency wiring | `Layer`; no factories or container |
+| HTTP server | `@effect/platform-node` `NodeHttpServer`, or the host's web handler |
+| Persistence | [Effect SQL](./libraries/effect-sql/README.md) with `@effect/sql-pg`; a new production database selection requires approval |
+| Configuration | `Config` behind `ServerRuntimeConfig` |
+| Logging and tracing | `Effect.log*`, `Effect.fn` spans, a `Logger` layer; OTLP export only when configured |
+| Request context | Fiber context; no `AsyncLocalStorage` adapter |
+| Identifiers | Branded `Schema`; ids generated on insert by the record model |
+| Outbound HTTP | `effect/http` `HttpClient` inside a provider service |
+| Test tooling | Vitest with `@effect/vitest` |
+| Authentication | Detected provider behind the `Authentication` gate layer |
 
-Do not activate authentication, analytics, transactions, outbox, rate limiting, Pino, OpenAPI, tRPC, or persistence merely because a package is installed.
+Do not activate authentication, analytics, an outbox, rate limiting, workflows, AI, or persistence merely because a package is installed. Activate what the requested capability needs.
 
-Optional fallbacks are narrow:
-
-- no logger dependency may use structured `console` behind `AppLogger`;
-- no HTTP dependency may use a version-supported native `fetch` behind a provider port;
-- no tracing SDK may use a verified `AsyncLocalStorage` correlation adapter;
-- declined optional analytics may be omitted or use an existing typed no-op adapter.
-
-A serialized contract, complete capability, public adapter, or durable operation remains blocked if its required validation, tests, framework integration, or persistence cannot be resolved.
+A serialized contract, complete capability, or durable operation remains blocked if its required tests, host integration, or persistence cannot be resolved.
 
 ## Foundation Mapping
 
-Create only missing Node.js implementations of core roles:
+Create only what is missing:
 
 ```text
-shared/kernel/errors        AppError kinds + safe public/private detail split
-shared/kernel/logger        AppLogger port
-shared/kernel/response      compatible response contracts
-shared/infra/logger         structured runtime adapter
-shared/infra/observability  AsyncLocalStorage implementation when activated
-shared/infra/http           centralized transport error/envelope helpers
-app-owned environment      activated lifecycle schemas + normalized configuration mapping
-composition root            application-scoped construction and wiring
-tests                       focused tests for every created boundary
+shared/kernel/ids, actor, errors, gates, pagination
+shared/infra/config          ServerRuntimeConfig for variables this deployable consumes
+shared/infra/sql             SqlClient layer and migrator                  (when persistence is activated)
+shared/infra/migrations/     migration files                               (when persistence is activated)
+shared/infra/gates           Authentication / RateLimit layers             (when activated)
+shared/infra/observability   logger and optional OTLP layers
+shared/infra/http/routes     HttpApi routes + provider-managed routes
+lib/api.ts                   root HttpApi with ProblemDetails
+main.ts or host mount        composition root
+tests                        focused tests for every created boundary
 ```
 
-Use explicit factories. Create an environment boundary only for variables the deployable consumes, validate them at their build/runtime lifecycle, and permit unrelated ambient variables. Keep validated configuration, pools, stateless provider clients, and logger adapters application-scoped. Create request scope only for captured cookies, sessions, actors, headers, or request-bound clients. Correlation comes from the active async scope, never business DTOs or transaction options.
+Configuration, pools, and provider clients are root layers. What may be request-time is defined in [conventions](../../core/conventions.md#request-time-versus-build-time-requirements).
 
 ## Capability Mapping
 
-For TypeScript repositories, the conventional role mapping is:
-
 ```text
-modules/<module>/shared/contracts/<operation>.contract.ts
-modules/<module>/controllers/<operation>.controller.ts
+modules/<module>/shared/contracts/<module>.model.ts
+modules/<module>/shared/contracts/<module>.errors.ts
+modules/<module>/shared/contracts/<module>.api.ts     + added to lib/api.ts
+modules/<module>/controllers/<module>.controller.ts
 modules/<module>/services/<module>.service.ts
-modules/<module>/use-cases/<operation>.use-case.ts        # orchestration only
-modules/<module>/repositories/<module>.repository.ts     # persistence only
-modules/<module>/providers/<provider>.ts                 # integration only
-modules/<module>/factories/<operation>.factory.ts
-<selected framework entrypoint>
+modules/<module>/use-cases/<operation>.use-case.ts    # orchestration only
+modules/<module>/repositories/<module>.repository.ts  # persistence only
+modules/<module>/providers/<provider>.ts              # integration only
+modules/<module>/http/<module>.handlers.ts
+modules/<module>/<module>.layer.ts                    + provided at the composition root
+shared/infra/migrations/<id>_<name>.ts                # when the schema changes
 __tests__/<mirrored boundary>.test.ts
 ```
 
-Controllers are plain TypeScript/JavaScript and import no framework request/response types. Framework adapters authenticate and apply transport-wide gates; services/use cases enforce ownership, tenant, domain-role, and operation-specific authorization.
+Adding an operation to an existing module extends these files; it does not create parallel ones. The gate layer authenticates; the controller, service, or use case enforces ownership, tenant, role, and operation-specific authorization.
 
-## Adapter Specializations
+## Host Specializations
 
+- Standalone: [Effect Platform](./libraries/effect-platform/README.md)
 - [Next.js](./frameworks/nextjs/scaffolding.md)
-- [Express](./frameworks/express/scaffolding.md)
-- [Hono](./frameworks/hono/scaffolding.md)
 
-These adapters are examples, not an allowlist. For another Node.js framework, inspect its existing integration and retrieve current official documentation before deriving the adapter. A public capability remains atomic: if the adapter cannot be resolved, do not write inward capability files.
+A public capability is atomic: if the host mount cannot be resolved, do not write inward capability files.
 
 ## Verification
 
-Run focused contract, controller, application, authorization, framework-adapter, and generated infrastructure tests. Then run the repository's typecheck or static checks, touched-file lint/format checks, and production build. Verify module-format and runtime-host behavior with the actual configured commands.
+1. Typecheck. A missing layer, an undeclared error, or an unimplemented endpoint fails here.
+2. Run the focused tests: service, use case, controller, the in-memory `HttpApi` test, and repository tests against a real database when persistence changed.
+3. Run touched-file lint and format checks.
+4. Run the production build and start the deployable with its real commands. Confirm it fails fast on missing configuration and serves the new endpoint.

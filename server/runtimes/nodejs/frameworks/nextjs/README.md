@@ -1,47 +1,36 @@
 # Next.js Server Documentation
 
-For local startup and worktree origins, use [Next.js with Portless](../../../../../development/frameworks/nextjs/README.md). Development tooling supplies the existing application-origin variable; callbacks, cookies, and trusted-origin validation remain server-owned.
+For local startup and worktree origins, use [Next.js with Portless](../../../../../development/frameworks/nextjs/README.md). Development tooling supplies the application-origin variable; callbacks, cookies, and trusted-origin validation remain server-owned.
 
-> Next.js-specific conventions layered on top of the backend architecture.
-
-This section focuses on how to implement **Next.js App Router** server concerns (`route.ts`, cache/revalidation, metadata/SEO, cron operations, and transport boundaries) while adhering to:
-
-- The shared Zod contract boundary in [`server/core/api-contracts-zod-first.md`](../../../../core/api-contracts-zod-first.md)
-- The standard response envelope in [`server/core/api-response.md`](../../../../core/api-response.md)
-- The error handling conventions in [`server/core/error-handling.md`](../../../../core/error-handling.md)
-- The request/trace boundary in [`server/core/observability.md`](../../../../core/observability.md)
-- The dependency-injection and layer rules in [`server/core/conventions.md`](../../../../core/conventions.md)
-- The configuration lifecycle rules in [`server/core/configuration.md`](../../../../core/configuration.md)
-- The framework-neutral controller boundary in [`server/core/controllers.md`](../../../../core/controllers.md)
-- The transaction boundary in [`server/core/transaction.md`](../../../../core/transaction.md)
-- The testing pattern in [`server/core/testing-service-layer.md`](../../../../core/testing-service-layer.md)
+> Next.js is a host. It renders the UI and owns the request lifecycle. The Effect application lives in `src/lib/` and does not import Next.js.
 
 ```text
-app/api/**/route.ts
-  -> shared input contract
-  -> factory-created framework-neutral controller
-  -> service OR use case
-  -> shared response contract
-  -> NextResponse
+app/api/[[...path]]/route.ts   -> HttpApi web handler -> handler -> controller
+Server Component / action      -> ManagedRuntime      -> controller
+app/api/cron/<job>/route.ts    -> ManagedRuntime      -> controller (machine actor)
 ```
 
-Next.js owns the request lifecycle and response adapter. It never becomes the controller or replaces the controller/use-case/service/repository flow.
+Every path into application code ends at a controller. Next.js files never call a use case, service, repository, or vendor SDK, and never open a transaction.
+
+Core contracts that apply unchanged: [schema-first contracts](../../../../core/api-contracts-schema-first.md), [responses](../../../../core/api-response.md), [error handling](../../../../core/error-handling.md), [controllers](../../../../core/controllers.md), [configuration](../../../../core/configuration.md), [transactions](../../../../core/transaction.md), [observability](../../../../core/observability.md), and [testing](../../../../core/testing-service-layer.md).
 
 ## Documents
 
 | Document | Description |
 | --- | --- |
-| [Scaffolding](./scaffolding.md) | Next.js implementation of the portable server capability adapter contract |
-| [Route Handlers](./route-handlers.md) | Patterns for non-tRPC `route.ts` handlers (response envelope + `requestId` + `handleError`) |
-| [FormData Transport](./formdata-transport.md) | FormData transport conventions + `zod-form-data` for Next.js + tRPC |
-| [Caching + Revalidation](./caching-revalidation.md) | `revalidate`, tagged cache, on-demand invalidation |
-| [Environment Configuration](./environment-variables.md) | Private-build/server-runtime surfaces, T3 Env adaptation, lifecycle validation, injection, and tests |
-| [Metadata + SEO](./metadata-seo.md) | `generateMetadata`, `robots.ts`, `sitemap.ts` patterns |
+| [Scaffolding](./scaffolding.md) | Next.js host mapping of the server scaffolding contract |
+| [Route Handlers](./route-handlers.md) | The catch-all API mount, the shared runtime, Server Components, and server actions |
+| [FormData Transport](./formdata-transport.md) | Multipart payloads declared in the contract |
+| [Caching + Revalidation](./caching-revalidation.md) | Cache model choice, tags, on-demand invalidation |
+| [Environment Configuration](./environment-variables.md) | Build and runtime surfaces with `Config` |
+| [Metadata + SEO](./metadata-seo.md) | `generateMetadata`, `robots.ts`, `sitemap.ts` |
 | [Next Config Security](./next-config-security.md) | Security headers, CSP/HSTS, redirects and rewrites |
-| [Cron Routes](./cron-routes.md) | Authenticated cron endpoint conventions and failure handling |
+| [Cron Routes](./cron-routes.md) | Authenticated scheduled entrypoints |
 
 ## Official Next.js References
 
 - [Route Handlers](https://nextjs.org/docs/app/api-reference/file-conventions/route)
 - [Proxy](https://nextjs.org/docs/app/api-reference/file-conventions/proxy)
 - [`after`](https://nextjs.org/docs/app/api-reference/functions/after)
+
+Detect the installed Next.js version and resolve file conventions, runtime targets, and caching behavior from its matching documentation.

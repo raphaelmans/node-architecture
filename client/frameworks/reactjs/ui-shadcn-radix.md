@@ -95,8 +95,8 @@ Variant A: hook-owned invalidation (preferred)
 'use client'
 
 export default function ProfileForm() {
-  const form = useForm<ProfileFormShape>({
-    resolver: zodResolver(ProfileFormSchema),
+  const form = useForm<ProfileFormValues, unknown, ProfileFormShape>({
+    resolver: profileFormResolver,
     mode: "onSubmit",
   })
   const { isSubmitting } = form.formState
@@ -105,7 +105,7 @@ export default function ProfileForm() {
   const updateMut = useMutProfileUpdate()
 
   const onSubmit = async (data: ProfileFormShape) => {
-    await updateMut.mutateAsync(toUpdateProfileInput(data))
+    await updateMut.mutateAsync(toUpdateProfilePayload(data))
     router.push(appRoutes.dashboard)
   }
 }
@@ -128,7 +128,7 @@ export default function ProfileForm() {
   const profileSync = useModProfileSync()
 
   const onSubmit = async (data: ProfileFormShape) => {
-    await updateMut.mutateAsync(toUpdateProfileInput(data))
+    await updateMut.mutateAsync(toUpdateProfilePayload(data))
     await profileSync.invalidateAfterUpdate()
     router.push(appRoutes.dashboard)
   }
@@ -157,15 +157,15 @@ return (
 import { useFormContext } from 'react-hook-form'
 import type { ProfileFormShape } from '../schemas'
 
-export function ProfileFirstNameField() {
+export function ProfileDisplayNameField() {
   const { control } = useFormContext<ProfileFormShape>()
 
   // Pure rendering - no business logic
   return (
     <StandardFormInput<ProfileFormShape>
-      name='firstName'
-      label='First Name'
-      placeholder='John'
+      name='displayName'
+      label='Display Name'
+      placeholder='Jane Doe'
       required
     />
   )

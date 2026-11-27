@@ -20,8 +20,10 @@ When contributing, treat these docs as a system of contracts, not isolated notes
 
 Rule:
 
-- Keep `core/*` framework/runtime-agnostic.
-- Put framework/runtime-specific behavior in framework/runtime folders.
+- On this branch `server/core/*` is Effect-native ([ADR 0010](./docs/adr/0010-adopt-effect-as-the-application-runtime.md)). "Agnostic" for server core means independent of the host framework, the database driver, and vendors, not independent of Effect.
+- `client/core/*` stays framework-agnostic. It uses Effect only for contracts, the generated API client behind the feature API, and error normalization.
+- Put host-framework, driver, and vendor behavior in framework/runtime folders.
+- Effect itself is version-resolved: state durable rules in docs, keep examples small, and resolve exact signatures from the installed version. Several Effect modules used here are marked unstable.
 - Keep `monorepo/core/*` build-system and package-manager agnostic.
 - Keep `development/core/*` framework/tool-agnostic; application-origin and workspace ownership remain with their existing boundaries.
 - Keep build-system specializations thin and resolve version-sensitive behavior from matching authoritative sources.
@@ -54,8 +56,9 @@ Create:
 
 Must align with existing client contracts:
 
-- `components -> query adapter -> featureApi -> clientApi -> network`
-- Error normalization to `AppError`
+- `components -> query adapter -> featureApi -> generated API client -> network`
+- Feature APIs return promises; effects do not reach components or query adapters
+- Typed contract errors and transport failures normalized to `AppError` at the feature API boundary
 - Server-state ownership in query adapter layer
 
 Also update:
@@ -68,18 +71,23 @@ Do not:
 - move canonical rules out of `client/core/*`
 - duplicate core rules in framework docs unless adding framework-specific constraints
 
-### 3) Add a new server runtime/language (example: Go)
+### 3) Add a server host, driver, or vendor integration
+
+Adding another language runtime does not apply on this branch: the server core is written against Effect and has no portable non-Effect form. Contribute a non-Effect runtime to `main`.
+
+What can be added here is a host framework, platform, database driver, or vendor integration for the Effect server.
 
 Create:
 
-- `server/runtimes/<runtime>/README.md` (for Go, use `server/runtimes/go/README.md`)
-- Runtime-specific subfolders as needed (libraries, frameworks, adapters)
+- `server/runtimes/nodejs/frameworks/<host>/README.md` for a host that mounts the application's web handler, or
+- `server/runtimes/nodejs/libraries/<integration>/README.md` for a driver or vendor
 
 Must align with existing server contracts:
 
 - Layer boundaries from `server/core/conventions.md`
-- Error and response envelope contracts from `server/core/error-handling.md` and `server/core/api-response.md`
+- Contract and error rules from `server/core/api-contracts-schema-first.md`, `server/core/error-handling.md`, and `server/core/api-response.md`
 - Transaction and logging expectations from `server/core/transaction.md` and `server/core/logging.md`
+- The integration is an Effect service with a layer, or a bridge at the edge; it does not introduce a second contract system, router, logger, or dependency-injection mechanism
 
 Also update:
 
@@ -89,8 +97,8 @@ Also update:
 
 Do not:
 
-- move runtime-specific details into `server/core/*`
-- couple server core rules to one runtime/framework
+- move host, driver, or vendor details into `server/core/*`
+- copy vendor API reference into the guide
 
 ### 4) Add a new monorepo build system (example: Nx)
 
@@ -112,9 +120,10 @@ Do not copy a vendor manual or freeze version-sensitive configuration in this re
 When adding any new stack/framework/runtime, validate these contracts remain consistent:
 
 - Client API chain and layer ownership
-- Query key strategy (direct tRPC generated keys, `buildTrpcQueryKey` for wrapper interop, plain keys for non-tRPC adapters)
-- Error normalization boundary (`unknown -> AppError`)
-- Logging/correlation boundary ownership (`requestId` and related metadata at transport boundaries)
+- One contract definition shared by server and client; no second schema system or hand-written client type
+- Query key strategy (plain, feature-owned keys)
+- Public error shape (`_tag`, `message`, declared fields) and the client normalization boundary (`unknown -> AppError`)
+- Correlation through trace context established at transport boundaries
 - Equal canonical single-project and monorepo topology mappings
 - Cross-package ownership (`$monorepo`) versus resolved client/server package ownership
 - Package and onion dependency direction
@@ -128,7 +137,7 @@ When adding any new stack/framework/runtime, validate these contracts remain con
 
 ## Pull Request Checklist
 
-- [ ] Updated the correct layer (`core` vs framework/runtime)
+- [ ] Updated the correct layer (`core` vs framework/runtime); server core stays free of host, driver, and vendor detail
 - [ ] Updated the correct topology/build-system layer (`monorepo/core` vs specialization)
 - [ ] Kept canonical contracts unchanged unless intentionally evolving them
 - [ ] Updated indices/README links for new folders
@@ -136,13 +145,15 @@ When adding any new stack/framework/runtime, validate these contracts remain con
 - [ ] Verified no contradictory guidance across related docs
 - [ ] Used glossary terms as defined; updated `CONTEXT.md` and the ADR index when the change adds a term or decision
 - [ ] Portable skills retain library roles, rationale, and official links without freezing vendor syntax or version-specific recipes
+- [ ] Effect examples were checked against the installed version; nothing reintroduces a removed mechanism (factories, a transaction parameter, a logger port, a second schema library)
+- [ ] Guidance independent of Effect was considered for `main` as well
 
 ## If You Are Unsure Where A Rule Belongs
 
 Use this rule of thumb:
 
-- Works across frameworks/runtimes: put it in `core/*`
-- Depends on specific framework/runtime behavior: put it in framework/runtime docs
+- Works across host frameworks, drivers, and vendors: put it in `core/*`
+- Depends on a specific host framework, driver, or vendor: put it in framework/runtime docs
 - If both apply: define the contract in `core/*`, then add implementation details in framework/runtime docs
 - Works across monorepo build systems/package managers: put it in `monorepo/core/*`
 - Depends on a build-system version: keep only a thin mapping under `monorepo/build-systems/*` and retrieve current official behavior at execution time

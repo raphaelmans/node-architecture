@@ -38,4 +38,9 @@ Production-only additions:
 
 - Security policy can differ by environment, but defaults must be safe.
 - Do not disable critical security headers in production.
-- Read deployment mode from the validated [Next.js environment boundary](./environment-variables.md), not from scattered `process.env` access.
+- `next.config.*` runs at build and startup, outside the Effect layer graph. Read the few values it needs in that one file, and keep them consistent with the [environment boundary](./environment-variables.md); do not import application configuration services into it.
+
+## Division of Responsibility
+
+- Security headers for pages and the mounted API are set here, once. The Effect route layer adds only what Next.js does not, such as CORS for the API ([Effect Platform](../../libraries/effect-platform/README.md#routes)).
+- Do not set the same header in both places.

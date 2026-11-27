@@ -20,7 +20,7 @@ Providers coordinate app-wide client concerns, not backend data.
 
 Good examples:
 
-- `TRPCProvider` + `QueryClientProvider` wiring
+- `QueryClientProvider` wiring (the API runtime is owned by the composition root, not a provider)
 - Theme provider
 - Toast provider
 - Analytics provider receiving a composition-root-created `ProductAnalytics`
@@ -67,7 +67,7 @@ Colocation exception:
 | Pure UI sections/fields/cards/lists | `src/features/<feature>/components/*-fields.tsx`, `*-card.tsx`, `*-list.tsx` |
 | Client-only coordination state | `src/features/<feature>/stores/*` (Zustand) |
 | Typed mutation/workflow analytics | Owning `useMut*` / `useMod*` hook after success |
-| Transport/contract operational logs | `clientApi` / `featureApi` through `AppLogger` |
+| Transport/contract operational logs | The API runner (`RunApi`), through `AppLogger` |
 
 ## Composition Recipes
 
@@ -160,16 +160,16 @@ export function SectionView(props: {
 
 - Unit test presentation components with fixtures: render `*-fields.tsx` / `*-card.tsx` with props.
 - Test business components by mocking feature hooks (`src/features/<feature>/hooks.ts`) rather than mocking network calls.
-- Test query hooks by mocking `I<Feature>Api` contracts, not transport providers.
+- Test query hooks by replacing the feature API, not transport providers.
 - Test mutation analytics with a `ProductAnalytics` spy; completion events emit only after success.
-- Test `api.ts` class implementations by mocking injected deps (`clientApi`, `toAppError`, logger when used).
+- Test `api.ts` over a stubbed `fetch` beneath the real `ApiClient` layer.
 - Test `domain.ts` / `helpers.ts` as pure functions (no mocks).
 
 ## Checklist
 
 - Provider layer is infra/coordination only (no server data fetching).
 - Queries/mutations live in `src/features/<feature>/hooks.ts` only.
-- Schemas/mapping live in `schemas.ts`; shared feature types live in `types.ts`.
+- Form/UI schemas live in `schemas.ts`, mapping in `helpers.ts`, and shared feature types in `types.ts`.
 - Business rules live in `domain.ts`; small utilities live in `helpers.ts`.
 - Business components wire loading/error and call feature hooks.
 - Presentation components render from props/context only.

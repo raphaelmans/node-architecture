@@ -4,27 +4,7 @@ TanStack Query cache behavior depends on **stable query keys**.
 
 ## Strategy
 
-### 1) Direct tRPC Hooks (`@trpc/react-query`)
-
-When a feature uses direct `trpc.*.useQuery/useMutation`, use tRPC-generated keys and utilities (`trpc.useUtils()`) as the default invalidation path.
-
-### 2) Optional `IFeatureApi` Wrappers Backed by tRPC
-
-When an `IFeatureApi`-based query adapter is backed by tRPC and must interoperate with tRPC cache utilities, use `buildTrpcQueryKey` to construct keys that match tRPC's internal key format:
-
-```typescript
-// src/common/trpc-query-key.ts
-export function buildTrpcQueryKey(
-  path: string[],
-  input?: unknown,
-): QueryKey;
-```
-
-This produces keys in the shape `[[...splitPath], { input, type: "query" }]`, enabling interop with `trpc.useUtils()` invalidation calls.
-
-### 3) Non-tRPC Adapters (`ky`, `fetch`, realtime clients)
-
-For features that use non-tRPC adapters (REST clients, realtime subscriptions), define plain key objects:
+Every feature defines plain, structured key objects. There is one key strategy: the generated `ApiClient` is not a cache and produces no keys, and there are no transport-generated keys to interoperate with.
 
 ```typescript
 // src/common/query-keys/<feature>.ts
@@ -37,11 +17,13 @@ export const featureQueryKeys = {
 };
 ```
 
+Keys are hierarchical so invalidation can target one entry, one family, or the whole feature.
+
 ## Why keys live in `common/`
 
 Store keys in `src/common/query-keys/<feature>.ts` so that:
 
-- query adapters can use them consistently
+- query adapters use them consistently
 - cross-feature query/cache-sync modules (shared widgets, nav, dashboards) can coordinate without importing feature internals
 
 ## Where to put keys
@@ -52,6 +34,13 @@ src/common/query-keys/
   <feature>.ts        # per-feature key definitions
 ```
 
+## Key Values Must Be Plain Data
+
+Keys are hashed and may be dehydrated. Put plain JSON values in them: strings, numbers, booleans, arrays, and plain objects.
+
+- Use the encoded form of contract values in keys: the id string, an ISO date string. Do not put `DateTime`, `Option`, `Redacted`, or class instances in a key.
+- Build the key from the same plain inputs the hook receives, before they are decoded or branded for the request.
+
 ## Input Normalization
 
 TanStack Query hashes serializable object members deterministically, so object key order does not require custom sorting or serialization. Keep structured values in the key.
@@ -60,48 +49,42 @@ Normalize a value only when the server/domain treats multiple representations as
 
 When semantic normalization is required, apply it in the key builder and the request mapping through one shared pure helper so the cache key describes the request that is actually sent.
 
+## Cursor Pagination
+
+List endpoints return `{ items, nextCursor }`. The cursor is the page parameter, not part of the key:
+
+```typescript
+useInfiniteQuery({
+  queryKey: featureQueryKeys.list(filters),
+  queryFn: ({ pageParam, signal }) => featureApi.list({ ...filters, cursor: pageParam }, signal),
+  initialPageParam: undefined as string | undefined,
+  getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+});
+```
+
 ## Using With TanStack Query
 
-### Direct tRPC invalidation (preferred for direct tRPC procedures)
+### Invalidation
 
 ```typescript
-const utils = trpc.useUtils();
-await utils.reservation.getById.invalidate({ id });
-```
-
-### Wrapper-key invalidation (for `IFeatureApi` hooks backed by tRPC)
-
-```typescript
-await queryClient.invalidateQueries({
-  queryKey: buildTrpcQueryKey(["reservation", "list"]),
-});
-```
-
-### Non-tRPC key invalidation
-
-```typescript
-await queryClient.invalidateQueries({
-  queryKey: featureQueryKeys.list(filters),
-});
+await queryClient.invalidateQueries({ queryKey: featureQueryKeys.lists() });
+await queryClient.invalidateQueries({ queryKey: featureQueryKeys.detail(id) });
 ```
 
 ### Cache update from a mutation
 
 ```typescript
-queryClient.setQueryData(
-  buildTrpcQueryKey(["reservation", "getById"], { id }),
-  updatedReservation,
-);
+queryClient.setQueryData(featureQueryKeys.detail(id), updated);
 ```
+
+### Orchestrated multi-query invalidation
+
+Use a `useMod<Feature>Sync()` hook in the feature's `sync.ts` (see `client/core/client-api-architecture.md`).
 
 ## Rules
 
 - Keys must be serializable and stable.
 - Include every query-function dependency that changes the result.
 - Apply only domain-approved semantic normalization; do not stringify structured key inputs.
-- Keep keys **key-only** (no `queryFn`) — `queryFn` lives in the query adapter layer.
-- Invalidation patterns:
-  1. `trpc.useUtils()` for direct tRPC procedures
-  2. `buildTrpcQueryKey(...)` only for `IFeatureApi` wrappers backed by tRPC that require interop
-  3. plain key objects for non-tRPC adapters
-  4. `useModFeatureSync()` for orchestrated multi-query invalidation (see `client/core/client-api-architecture.md`)
+- Keep keys **key-only** (no `queryFn`). `queryFn` lives in the query adapter layer.
+- Components never construct keys inline; they call query adapter hooks or exported cache-sync operations.

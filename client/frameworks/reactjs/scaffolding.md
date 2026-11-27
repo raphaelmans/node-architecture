@@ -23,11 +23,13 @@ Adaptive mode preserves compatible placement. When React canonical layout is exp
 src/
 ├── common/
 │   ├── analytics/        # activated only when required
+│   ├── api/
 │   ├── clients/
 │   ├── errors/
 │   ├── logging/
 │   ├── query-keys/       # server state only
-│   └── runtime/
+│   ├── runtime/
+│   └── toast/
 ├── features/<feature>/
 ├── lib/modules/<module>/shared/contracts/
 └── __tests__/
@@ -41,22 +43,22 @@ Prefer compatible existing packages. When an infrastructure concern is absent an
 
 | Infrastructure concern | React specialization |
 | --- | --- |
-| Runtime wire validation | Repository standard; Zod is the documented TypeScript default |
+| Runtime wire validation | Effect `Schema`, through the shared `HttpApi` contract |
 | Server-state synchronization | TanStack Query |
-| Non-trivial forms | React Hook Form and its resolver adapter when schema integration requires it |
+| Non-trivial forms | React Hook Form with the Standard Schema resolver over `Schema.toStandardSchemaV1` |
 | Local operational logging | Existing logger; otherwise `debug` behind `AppLogger` |
 | Remote error reporting | Existing or explicitly requested provider behind the repository facade |
 | Product analytics | Existing or requested provider behind `ProductAnalytics` |
 | Browser build configuration | The installed build tool's public environment mechanism behind an executable app-owned schema |
 | Browser runtime configuration | An opt-in public resource loaded at the dependent React boundary |
 | Component tests | Existing runner plus React Testing Library when UI behavior is generated |
-| Transport | Existing compatible adapter; otherwise platform `fetch` behind `IClientApi` |
+| Transport | `HttpApiClient` generated from the shared `Api`, over platform `fetch`, exposed as the `ApiClient` service |
 
 Do not activate a package merely because it is installed. A read-only view does not require form tooling; a feature without a meaningful event does not require analytics. Do not infer Vite plugins merely because Vitest is used.
 
 Safe optional fallbacks are narrow:
 
-- a declined transport library may use platform `fetch` behind `IClientApi`;
+- an API the application does not own (no `HttpApi` definition) may use platform `fetch` behind a narrow adapter in `common/clients/`;
 - declined optional analytics may reuse a typed no-op adapter;
 - declined remote reporting leaves local operational logging only.
 
@@ -67,9 +69,9 @@ A serialized-contract feature, server-state feature, complete UI slice, or requi
 Create only missing React-compatible boundaries:
 
 ```text
-common/errors/       AppError + unknown normalization
+common/errors/       AppError + toAppError (Cause -> AppError)
 common/logging/      AppLogger port + local/provider adapters
-common/clients/      IClientApi + createClientApi
+common/api/          ApiClient service + RunApi Promise boundary
 common/runtime/      composition root + stable browser accessor
 app-owned config     activated `BrowserBuildConfig` and optional `BrowserRuntimeConfig` boundaries
 common/analytics/    conditional ProductAnalytics port/adapter
@@ -79,9 +81,9 @@ Use factories for dependency-heavy infrastructure:
 
 ```text
 createAppLogger(config) -> AppLogger
-createClientApi(deps) -> IClientApi
+makeRunApi(runtime, report) -> RunApi
 createProductAnalytics(config) -> ProductAnalytics   # conditional
-create<Feature>Api(deps) -> I<Feature>Api
+make<Feature>Api(run) -> <Feature>Api
 ```
 
 Browser instances are application-scoped. Request scope is a metaframework concern and exists only when server rendering captures request-bound dependencies.
@@ -95,18 +97,18 @@ Preserve:
 ```text
 component
   -> query adapter
-    -> I<Feature>Api
-      -> <Feature>Api
-        -> IClientApi
+    -> <Feature>Api (make<Feature>Api)
+      -> RunApi
+        -> ApiClient (generated)
           -> network
 ```
 
 Canonical placement, adjusted in adaptive mode:
 
 ```text
-lib/modules/<module>/shared/contracts/<operation>.contract.ts
+lib/modules/<module>/shared/contracts/<module>.{model,errors,api}.ts
 common/query-keys/<feature>.ts                  # server state only
-features/<feature>/api.ts                       # port + implementation + factory
+features/<feature>/api.ts                       # make<Feature>Api(run) factory; its return type is the port
 features/<feature>/api.runtime.ts               # stable composition-root accessor
 features/<feature>/hooks.ts                     # query/mutation hooks
 features/<feature>/sync.ts                      # complex cache sync only
@@ -116,7 +118,7 @@ features/<feature>/components/*                 # business/presentation split
 __tests__/...                                   # mirrored public boundaries
 ```
 
-Parse untrusted responses in the feature API and keep concrete query/cache mechanics in hooks or `sync.ts`. Presentation components render and emit callbacks only. A business component or feature hook may coordinate route-local `submit -> sync -> navigate` behavior. Use a `useMod*` hook only for genuine multi-hook or multi-step feature orchestration.
+The generated client decodes responses, so the feature API only maps decoded contract values to feature models. Keep concrete query/cache mechanics in hooks or `sync.ts`. Presentation components render and emit callbacks only. A business component or feature hook may coordinate route-local `submit -> sync -> navigate` behavior. Use a `useMod*` hook only for genuine multi-hook or multi-step feature orchestration.
 
 ## Verification
 

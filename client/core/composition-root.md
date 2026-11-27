@@ -8,8 +8,10 @@ Use factories for dependency-heavy, swappable infrastructure:
 
 - `createAppLogger`
 - `createProductAnalytics`
-- `createClientApi`
-- `create<Feature>Api`
+- the API runtime: one `ManagedRuntime` built from `ApiClient.layer(...)`, wrapped by `makeRunApi`
+- `make<Feature>Api`
+
+Logging and analytics stay plain factories. Only the API transport is an Effect layer; the composition root is the single place that turns it into a runtime.
 
 Assemble them once in a client composition root. The composition root owns construction order and lifecycle; feature modules consume specific ports and never construct providers or receive the complete runtime container.
 
@@ -20,18 +22,19 @@ composition root
   |
   +-- createAppLogger(sinks, context, redaction, sampling)
   +-- createProductAnalytics(adapters, consent, logger)
-  +-- createClientApi(transport, logger)
-  +-- createProfileApi(clientApi, toAppError, logger)
-  +-- createBillingApi(clientApi, toAppError, logger)
+  +-- ManagedRuntime.make(ApiClient.layer({ baseUrl, getToken }))
+  +-- makeRunApi(runtime, report -> logger)
+  +-- makeUserApi(runApi)
+  +-- makeBillingApi(runApi)
 ```
 
 The container/object returned during assembly is private to the composition root. Inject only the dependency a consumer declares:
 
 ```ts
-createProfileApi({ clientApi, toAppError, logger });
+makeUserApi(runApi);
 
 // Do not:
-createProfileApi({ runtime });
+makeUserApi({ everything });
 ```
 
 ## Factory Boundaries
@@ -52,8 +55,8 @@ export function createAppLogger(config: LoggerConfig): AppLogger;
 export function createProductAnalytics(
   config: AnalyticsConfig,
 ): ProductAnalytics;
-export function createClientApi(deps: ClientApiDeps): IClientApi;
-export function createProfileApi(deps: ProfileApiDeps): IProfileApi;
+export function makeRunApi(runtime: ApiRuntime, report: (error: AppError) => void): RunApi;
+export function makeUserApi(run: RunApi): UserApi;
 ```
 
 ## Lifetime Rules
@@ -62,7 +65,7 @@ export function createProfileApi(deps: ProfileApiDeps): IProfileApi;
 | --- | --- | --- |
 | Browser | application-scoped single instance | Compose once; reuse logger, analytics, transport, and feature APIs |
 | SSR | application-scoped when stateless | Safe only when the dependency contains no request/user context |
-| SSR | request-scoped when contextual | Create per request when headers, cookies, actor, request ID, or trace context are captured |
+| SSR | request-scoped when contextual | Create per request when headers, cookies, actor, or trace context are captured |
 | Unit test | per test | Build through the same factories with spies/fakes/no-op adapters |
 
 Never store request/user context in an application-scoped SSR singleton. Contextual logging may read from request-local runtime context, but any dependency that closes over request values is request-scoped.
@@ -74,6 +77,7 @@ Never store request/user context in an application-scoped SSR singleton. Context
 export function createBrowserRuntime(input: {
   buildConfig: BrowserBuildConfig;
   consent: AnalyticsConsentPolicy;
+  getToken: () => Redacted.Redacted | undefined;
 }) {
   const { buildConfig, consent } = input;
 
@@ -89,18 +93,20 @@ export function createBrowserRuntime(input: {
     logger,
   });
 
-  const clientApi = createClientApi({
-    transport: createBrowserTransport(buildConfig),
-    logger,
-  });
+  const apiRuntime = ManagedRuntime.make(
+    ApiClient.layer({
+      baseUrl: buildConfig.apiOrigin,
+      getToken: input.getToken,
+    }),
+  );
 
-  const profileApi = createProfileApi({
-    clientApi,
-    toAppError,
-    logger: logger.child("profile:api"),
-  });
+  const runApi = makeRunApi(apiRuntime, (error) =>
+    logger.error(toApiFailureRecord(error), "API request failed"),
+  );
 
-  return { logger, analytics, clientApi, profileApi };
+  const userApi = makeUserApi(runApi);
+
+  return { logger, analytics, userApi };
 }
 ```
 
@@ -115,17 +121,19 @@ function getBrowserRuntime() {
   browserRuntime ??= createBrowserRuntime({
     buildConfig: readBrowserBuildConfig(),
     consent: createAnalyticsConsentPolicy(),
+    getToken: readSessionToken, // returns undefined for cookie sessions
   });
   return browserRuntime;
 }
 
 export const getAppLogger = () => getBrowserRuntime().logger;
 export const getProductAnalytics = () => getBrowserRuntime().analytics;
-export const getClientApi = () => getBrowserRuntime().clientApi;
-export const getProfileApi = () => getBrowserRuntime().profileApi;
+export const getUserApi = () => getBrowserRuntime().userApi;
 ```
 
-Only the composition-root module can access the complete runtime object. Other modules import specific accessors.
+Only the composition-root module can access the complete runtime object, the `ManagedRuntime`, and the runner. Other modules import specific accessors. Nothing outside this module calls `runPromise` or imports the runtime.
+
+The `ManagedRuntime` builds its layer once, on first use, and lives for the page. Call `dispose()` only where the host has a real teardown (tests, microfrontend unmount).
 
 Feature modules must not implement their own hidden singletons.
 
@@ -137,7 +145,7 @@ Framework integration may expose specific stable ports created by the compositio
 
 ```ts
 registerAnalyticsPort(getProductAnalytics());
-registerProfileApi(getProfileApi());
+registerUserApi(getUserApi());
 ```
 
 Prefer feature API runtime modules that re-export a composition-root-owned instance or accessor. They remain stable test-mock targets but do not construct the singleton themselves.
@@ -146,6 +154,14 @@ Do not expose `useRuntime()` returning every dependency. That is a service locat
 
 ## SSR / Request Composition
 
+Server rendering does not call the application's own HTTP API. A server component or loader runs the capability in process through the server's `ManagedRuntime`, with the request's actor provided, and seeds the query cache with the same feature model the client would produce. See the Next.js mapping in [API Client](../frameworks/reactjs/metaframeworks/nextjs/api-client.md).
+
+Consequences:
+
+- The browser `ApiClient` runtime is never constructed on the server.
+- Nothing request-scoped (cookies, actor, trace context) is captured in an application-scoped singleton. The actor is supplied per call.
+- A request-scoped logger is created only when it captures request context:
+
 ```ts
 export function createRequestRuntime(input: RequestRuntimeInput) {
   const logger = createAppLogger({
@@ -153,20 +169,11 @@ export function createRequestRuntime(input: RequestRuntimeInput) {
     context: createRequestLogContext(input.headers),
     redaction: defaultClientRedaction,
   });
-
-  const clientApi = createClientApi({
-    transport: createServerTransport(input),
-    logger,
-  });
-
-  return {
-    logger,
-    profileApi: createProfileApi({ clientApi, toAppError, logger }),
-  };
+  return { logger };
 }
 ```
 
-Only use request scope when request context is required. Stateless schema registries, pure configuration, and safe vendor clients may remain application-scoped.
+If a deployment genuinely needs server-side HTTP to a separate API origin, build a request-scoped `ApiClient` runtime whose `getToken` reads that request's credentials, and dispose it when the request ends.
 
 ## Testing
 
@@ -188,16 +195,20 @@ const analytics = createProductAnalytics({
   logger,
 });
 
-const clientApi = createClientApi({ transport: fakeTransport, logger });
-const profileApi = createProfileApi({ clientApi, toAppError, logger });
+const { runApi } = makeTestApi(respond, (error) =>
+  logger.error(toApiFailureRecord(error), "API request failed"),
+);
+const userApi = makeUserApi(runApi);
 ```
+
+`makeTestApi` builds the real `ApiClient` layer over a stubbed `fetch`; it is defined once in [Testing](./testing.md#feature-api-tests-apits). `toApiFailureRecord` is defined in [Operational Logging](./logging.md#api-failure-record).
 
 This tests the same construction seams used by production without loading live vendors.
 
 ## Do Not Add Factories For
 
 - UI components (including React components);
-- Zod schemas;
+- schemas;
 - pure domain/helpers;
 - simple hooks with no construction lifecycle; or
 - plain immutable value objects.
@@ -207,6 +218,7 @@ A factory is justified by dependency composition, runtime strategy, lifecycle, o
 ## Checklist
 
 - [ ] Dependency-heavy infrastructure is created through named factories
+- [ ] Exactly one `ManagedRuntime` provides `ApiClient` in the browser; only the composition root runs effects
 - [ ] One composition root owns browser application-scoped instances
 - [ ] SSR dependencies are request-scoped only when they capture request context
 - [ ] Request/user state never leaks into an SSR application singleton

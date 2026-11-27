@@ -5,7 +5,7 @@ Read [authorization](authorization.md) first and [tenancy](../foundations/tenanc
 ## Apply
 
 - Use Better Auth's organization model as the semantic reference for new applications: memberships, invitations, resource/action permissions, and initial `owner`, `admin`, `member` roles. Preserve existing names and behavior until an explicit migration.
-- Define an application-owned permission catalog and grant explicit sets through roles. Normalize role collections in application contracts. Do not use numeric ranks, provider storage encodings, or role-label shortcuts for business decisions.
+- Define an application-owned permission catalog as a closed schema-defined set, so an unknown permission is a type error in code and a decode failure wherever permissions are stored or transmitted, and grant explicit sets through roles. Normalize role collections in application contracts. Do not use numeric ranks, provider storage encodings, or role-label shortcuts for business decisions.
 - Start with code-defined roles; enable organization-defined roles only for a real product need. Multiple roles can contribute applicable allow grants. Empty and unknown grants cannot fall back to a privileged default.
 - Keep platform administration separate from organization administration. Explicitly configure business permissions even for administrative roles.
 - Branch/resource assignments are application-owned extensions. Validate membership, organization, and scope; inherit organization grants only by explicit domain rule. Do not infer per-team role support from Better Auth teams.
@@ -24,6 +24,6 @@ This alignment reduces migration work but does not migrate sessions, identity re
 
 ## Verify and Sources
 
-Test role/action combinations, multiple/empty/unknown roles, two branches with different grants, wrong organization, privilege escalation via role edits, concurrent last-owner changes, revocation, and parity across activated implementations.
+Test role/action combinations, multiple/empty/unknown roles, two branches with different grants, wrong organization, privilege escalation via role edits, concurrent last-owner changes, revocation, and identical decisions through every caller of the controller and every shipped persistence implementation.
 
 [Better Auth Organization documentation](https://better-auth.com/docs/plugins/organization) owns current plugin configuration, APIs, schemas, dynamic-role behavior, and limitations. Recheck the target version rather than freezing vendor syntax here.

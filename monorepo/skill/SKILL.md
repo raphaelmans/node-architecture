@@ -57,6 +57,7 @@ A slice is one complete operation across every activated boundary. Cross-package
 - For a new monorepo module, activated capability and adapter roles use package placement by default even with one deployable consumer; unused roles remain absent.
 - Preserve cohesive existing app-local modules until migration is explicit. Packages remain stable module/role boundaries—not one package per operation or onion layer.
 - Client apps may import contracts, explicit cross-runtime domain packages, and UI packages; they never import server capabilities or infrastructure adapters.
+- A contract package holds the contract definition, records, and public errors and stays browser-safe: no SQL, platform, server, layer, configuration, capability, or adapter imports.
 - Capabilities depend inward on contracts/domain and ports; concrete adapters depend on and implement inward-owned ports.
 - Packages use declared workspace dependencies and intentional exports; never traverse into another package's files.
 - Apps and packages may consume config packages through declared tooling/dev dependencies; config packages never import runtime application packages.

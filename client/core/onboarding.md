@@ -12,7 +12,7 @@ Use this as the default startup path for new projects and new contributors.
 4. `client/core/folder-structure.md`
 5. `client/core/composition-root.md`
 6. `client/core/client-api-architecture.md`
-7. `client/core/validation-zod.md`
+7. `client/core/validation-schema.md`
 8. `client/core/domain-logic.md`
 9. `client/core/query-keys.md`
 10. `client/core/server-state-tanstack-query.md`
@@ -30,19 +30,21 @@ Then move to framework/metaframework docs.
 
 - [ ] Decide route/metaframework folder (`<routes>/`).
 - [ ] Set `src/features/*` as primary unit of organization.
-- [ ] Define `src/common/query-keys/*` for non-tRPC adapters.
+- [ ] Define `src/common/query-keys/*` with plain structured keys.
+- [ ] Define `src/common/api/*`: the `ApiClient` service generated from the shared `Api` and the `RunApi` Promise boundary.
 - [ ] Define `src/common/errors/*` for `AppError` normalization.
 - [ ] Define `src/common/toast/*` facade so features do not couple to provider APIs.
 - [ ] Define the OpenTelemetry-shaped `src/common/logging/*` port, enrichment/redaction wrappers, and `debug` adapter.
 - [ ] Define a separate typed `src/common/analytics/*` port with consent-aware adapters.
 - [ ] Keep optional Sentry integration behind the logger/error-reporting adapter.
-- [ ] Add one client composition root for logger, analytics, transport, and feature API factories.
+- [ ] Add one client composition root for logger, analytics, the API `ManagedRuntime`, and feature API factories.
 - [ ] Keep browser instances application-scoped and request-contextual SSR dependencies request-scoped.
 - [ ] Inject specific ports; never inject the complete runtime container.
 - [ ] Adopt client call chain: `components -> query adapter -> featureApi -> clientApi` (typed results return in the opposite direction).
-- [ ] Enforce feature API contract: `I<Feature>Api` + `class <Feature>Api` + `create<Feature>Api`.
-- [ ] Put public Zod input/response contracts in the resolved shared-contract boundary: the module path for one project or an activated contract package when cross-package.
-- [ ] Import the same contracts from client `featureApi` and server transport adapters.
+- [ ] Enforce feature API contract: `make<Feature>Api(run)` returning Promise-based functions, with the `<Feature>Api` type as the port.
+- [ ] Put the `HttpApi` definition and its Effect `Schema` contracts in the resolved shared-contract boundary: the module path for one project or an activated contract package when cross-package.
+- [ ] Generate the client from the same `Api` the server implements; never hand-write paths or response parsing.
+- [ ] Keep `effect` imports out of query adapters and components.
 - [ ] Keep domain transform precedence: `src/lib/modules/<module>/shared/*` first, then feature-local.
 - [ ] Set up Vitest as the unit test runner per `client/core/testing-vitest.md`.
 - [ ] Add `test:unit` and `test:unit:watch` scripts to `package.json`.
@@ -61,8 +63,8 @@ Then move to framework/metaframework docs.
 - [ ] Invalidation is centralized and deterministic.
 - [ ] Operational logging uses `src/common/logging/*`, not `console`, `debug`, or Sentry imports in features.
 - [ ] Product events use typed `ProductAnalytics`, not operational logs or vendor imports.
-- [ ] Transport errors have one logging owner and preserve `requestId` when available.
-- [ ] `api.ts` is unit-tested with mocked injected deps (`clientApi`, `toAppError`, and logger when used).
+- [ ] Failed API calls have one logging owner (the API runner); declared domain errors are not logged as failures.
+- [ ] `api.ts` is unit-tested over a stubbed `fetch` beneath the real `ApiClient` layer.
 - [ ] Mutation/workflow analytics are tested with a spy/fake and emit only after success.
 - [ ] Feature runtime modules reference composition-root-owned instances instead of constructing hidden singletons.
 - [ ] `domain.ts` / `helpers.ts` are unit-tested as pure functions (no mocks).

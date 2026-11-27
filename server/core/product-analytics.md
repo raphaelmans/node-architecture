@@ -1,6 +1,6 @@
 # Product Analytics
 
-> Core standard for recording user and business behavior without coupling application code to analytics vendors.
+> Record user and business behavior through one typed service, without coupling application code to analytics vendors.
 
 ## Boundary
 
@@ -9,231 +9,167 @@ Product analytics is not server logging.
 | Server logs | Product analytics |
 | --- | --- |
 | Diagnose failures and runtime behavior | Understand user and business behavior |
-| Structured backend through `AppLogger` | `ProductAnalytics` port |
-| `requestId`, `traceId`, error details | `userId`, account ID, typed event properties |
-| Operational retention/access policy | Product/privacy retention and consent policy |
+| `Effect.log*` | `ProductAnalytics` service |
+| Trace context, error causes | User id, organization id, typed event properties |
+| Operational retention and access | Product, consent, and privacy retention |
 
-Examples of product analytics events include `user_signed_up`, `feature_used`, and `checkout_completed`. Examples of operational logs include `Request completed`, `Webhook signature rejected`, and `Database connection failed`.
+`user_signed_up` and `checkout_completed` are product events. `Request completed` and `Database connection failed` are operational logs. Security- or compliance-relevant actions are a third concern: they go to a durable audit trail, not to logs or analytics.
 
-Audit records are a third concern. Security- or compliance-relevant actions must use a durable audit trail, not ordinary logs or analytics.
+## Typed Events
 
-## Port and Typed Events
-
-Application code depends on a vendor-neutral port:
+Events are a closed, schema-defined union. An unknown event name or a wrong property is a compile error at the producer.
 
 ```typescript
-// shared/kernel/product-analytics.ts
+// shared/infra/analytics/product-events.ts
+import { Schema } from "effect"
 
-export type ProductEvent =
-  | {
-      name: "user_created";
-      userId: string;
-      properties: { signupMethod: "email" | "oauth" };
-    }
-  | {
-      name: "checkout_completed";
-      userId: string;
-      properties: { orderId: string; amount: number; currency: string };
-    };
+export const ProductEvent = Schema.Union([
+  Schema.TaggedStruct("user_created", {
+    userId: Schema.String,
+    signupMethod: Schema.Literals(["email", "oauth"])
+  }),
+  Schema.TaggedStruct("checkout_completed", {
+    userId: Schema.String,
+    orderId: Schema.String,
+    amount: Schema.Finite,
+    currency: Schema.String
+  })
+])
+export type ProductEvent = typeof ProductEvent.Type
+```
 
-export interface ProductAnalytics {
-  track(event: ProductEvent): Promise<void>;
+- Event names are `snake_case`, past tense. Do not reuse a name with new semantics; add a new event or version it deliberately.
+- Because the union is a schema, an event can be encoded into an outbox row and decoded by the dispatcher without a second definition.
+- If a module owns many events, define them beside the module and compose the union here.
+
+## Service
+
+```typescript
+// shared/infra/analytics/product-analytics.ts
+import { Context, Effect, Layer, Schema } from "effect"
+
+export class AnalyticsDeliveryFailed extends Schema.TaggedError<AnalyticsDeliveryFailed>()(
+  "AnalyticsDeliveryFailed",
+  { destination: Schema.String, cause: Schema.Defect() }
+) {}
+
+export interface AnalyticsDestination {
+  readonly name: string
+  send(event: ProductEvent): Effect.Effect<void, AnalyticsDeliveryFailed>
+}
+
+export class ProductAnalytics extends Context.Service<ProductAnalytics, {
+  track(event: ProductEvent): Effect.Effect<void>
+}>()("app/analytics/ProductAnalytics") {
+  static readonly layerComposite = (destinations: ReadonlyArray<AnalyticsDestination>) =>
+    Layer.succeed(ProductAnalytics, ProductAnalytics.of({
+      track: Effect.fn("ProductAnalytics.track")(function*(event: ProductEvent) {
+        yield* Effect.forEach(
+          destinations,
+          (destination) =>
+            destination.send(event).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Product analytics delivery failed", error).pipe(
+                  Effect.annotateLogs({
+                    "otel.event.name": "product_analytics.delivery_failed",
+                    [APP_ATTRIBUTES.productEventName]: event._tag,
+                    [APP_ATTRIBUTES.analyticsDestination]: destination.name
+                  })
+                ))
+            ),
+          { concurrency: "unbounded", discard: true }
+        )
+      })
+    }))
+
+  static readonly layerNoop = Layer.succeed(ProductAnalytics, ProductAnalytics.of({ track: () => Effect.void }))
 }
 ```
 
-Prefer an explicit discriminated union or schema registry over arbitrary event names and `Record<string, unknown>`. Typed events prevent silent drift between producers and analytics destinations.
+- `track` cannot fail. A destination failure is logged once and never reaches the caller.
+- Each destination is an adapter: it maps `ProductEvent` to the vendor payload and wraps the vendor SDK or HTTP call. Vendor types stay inside it. Apply timeout and retry policy inside the destination.
+- Destinations run independently; one failing does not block the others.
+- The composition root builds the destination list from configuration modes ([Configuration](./configuration.md#configuration-modes)). With no destination enabled, provide `layerNoop`.
 
-## Multiple Destinations
+## Where to Track
 
-Use Adapter plus Composite patterns when the same event must reach multiple vendors:
-
-```text
-ProductAnalytics
-      |
-      v
-CompositeProductAnalytics
-   +-- MixpanelAnalytics
-   +-- GoogleAnalytics
-```
+The use case or service that owns the business outcome tracks the event, after the outcome is certain. Controllers, handlers, and repositories do not track.
 
 ```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
-
-export class CompositeProductAnalytics implements ProductAnalytics {
-  constructor(
-    private readonly destinations: Array<{
-      name: string;
-      adapter: ProductAnalytics;
-    }>,
-    private readonly logger: AppLogger,
-  ) {}
-
-  async track(event: ProductEvent): Promise<void> {
-    const results = await Promise.allSettled(
-      this.destinations.map(({ adapter }) => adapter.track(event)),
-    );
-
-    results.forEach((result, index) => {
-      if (result.status === "rejected") {
-        this.logger.warn(
-          {
-            err: result.reason,
-            "otel.event.name": "product_analytics.delivery_failed",
-            [APP_ATTRIBUTES.productEventName]: event.name,
-            [APP_ATTRIBUTES.analyticsDestination]:
-              this.destinations[index]?.name ?? "unknown",
-          },
-          "Product analytics delivery failed",
-        );
-      }
-    });
-  }
-}
+const execute = Effect.fn("CompleteCheckout.execute")(function*(command: CompleteCheckoutCommand) {
+  const order = yield* settle(command) // the transactional section; committed when it returns
+  yield* analytics.track({
+    _tag: "checkout_completed",
+    userId: order.userId,
+    orderId: order.id,
+    amount: order.amount,
+    currency: order.currency
+  })
+  return order
+})
 ```
-
-Vendor adapters own vendor payload mapping, credentials, batching, and API behavior. Application services must not import Mixpanel or Google Analytics SDKs directly.
-
-## Dependency Injection
-
-Inject logging and analytics as separate dependencies. Do not create a single `TelemetryService` with unrelated logging, analytics, and tracing methods.
-
-```typescript
-export class CreateUserUseCase {
-  constructor(
-    private readonly userService: IUserService,
-    private readonly logger: AppLogger,
-    private readonly analytics: ProductAnalytics,
-  ) {}
-}
-```
-
-This follows interface segregation: a class receives only the capabilities it needs, and tests can replace each independently.
 
 ## Delivery Semantics
 
-Choose delivery based on business importance.
-
-### Best-effort
-
-Use direct post-commit delivery only when loss is acceptable. Catch failures so analytics cannot fail the business operation. Be careful in serverless runtimes: unawaited work may be terminated after the response.
-
-### Reliable
-
-For important state-change analytics, use the outbox pattern:
-
-```text
-Use case
-  -> write domain state + analytics event in the same transaction
-  -> commit
-  -> background dispatcher
-  -> CompositeProductAnalytics
-       +-- Mixpanel
-       +-- Google Analytics
-```
-
-The outbox stores delivery intent, not a vendor-specific payload. The dispatcher maps the canonical event to each destination and applies retry/idempotency policy. Follow [Async Jobs + Outbox](./async-jobs-outbox.md).
-
-Analytics delivery failure must not roll back an already-committed domain operation.
-
-## Factory Example
+| Need | Mechanism |
+| --- | --- |
+| Best effort (default) | Call `track` after the transaction returns, as above. Loss on a crash or vendor outage is accepted. |
+| Must not delay the response | Provide `layerBuffered` (below): `track` only offers to a bounded buffer owned by the layer. A full buffer drops the event and a crash loses what is buffered. |
+| Must not be lost | Write the encoded event to the outbox inside the transaction; a dispatcher calls the destinations with retries ([Async Jobs + Outbox](./async-jobs-outbox.md)). |
 
 ```typescript
-// shared/infra/analytics/index.ts
-
-export const productAnalytics: ProductAnalytics = new CompositeProductAnalytics(
-  [
-    {
-      name: "mixpanel",
-      adapter: new MixpanelAnalytics(mixpanelClient),
-    },
-    {
-      name: "google-analytics",
-      adapter: new GoogleAnalytics(googleAnalyticsClient),
-    },
-  ],
-  appLogger,
-);
-
-// modules/user/factories/create-user.factory.ts
-
-export function makeCreateUserUseCase(): CreateUserUseCase {
-  return new CreateUserUseCase(
-    makeUserService(),
-    getContainer().appLogger,
-    getContainer().productAnalytics,
-  );
-}
-
-export function makeCreateUserController(): ICreateUserController {
-  return new CreateUserController(
-    makeCreateUserUseCase(),
-  );
-}
+static readonly layerBuffered = (deliver: (event: ProductEvent) => Effect.Effect<void>) =>
+  Layer.effect(ProductAnalytics, Effect.gen(function*() {
+    const buffer = yield* Queue.dropping<ProductEvent>(1_000)
+    yield* Queue.take(buffer).pipe(Effect.flatMap(deliver), Effect.forever, Effect.forkScoped)
+    return ProductAnalytics.of({ track: (event) => Effect.asVoid(Queue.offer(buffer, event)) })
+  }))
 ```
 
-## Use-Case Example
+`deliver` is the composite fan-out. The consumer fiber is scoped to the layer and stops with the runtime. `sql.afterCommit` does not serve this need: `withTransaction` waits for its callbacks ([Event Patterns](./event-patterns.md#side-effect-procedures)).
 
-```typescript
-import { APP_ATTRIBUTES } from "@/shared/infra/observability/attributes";
+Never call `track` inside a transaction body: it is an external call, and the event would describe a write that may still roll back.
 
-async execute(command: CreateUserCommand): Promise<User> {
-  const user = await this.userService.create(command);
-
-  try {
-    await this.analytics.track({
-      name: "user_created",
-      userId: user.id,
-      properties: { signupMethod: command.signupMethod },
-    });
-  } catch (error) {
-    this.logger.warn(
-      {
-        err: error,
-        "otel.event.name": "product_analytics.delivery_failed",
-        [APP_ATTRIBUTES.targetUserId]: user.id,
-        [APP_ATTRIBUTES.productEventName]: "user_created",
-      },
-      "Product analytics delivery failed",
-    );
-  }
-
-  return user;
-}
-```
-
-If `user_created` must be guaranteed, replace the direct `track` call with a transactional outbox enqueue.
+For reliable delivery, give each event a stable id and pass it to destinations that support deduplication.
 
 ## Privacy and Data Rules
 
 - Collect only fields needed for an explicit product question.
-- Do not send passwords, tokens, authorization headers, full request bodies, or provider secrets.
-- Treat user identifiers and event properties according to the applicable consent and retention policy.
-- Keep vendor credentials in infrastructure configuration.
-- Version or migrate event schemas deliberately; do not silently reuse an event name with new semantics.
-- Prevent duplicate events through stable event IDs or idempotency keys where supported.
+- Never send passwords, tokens, authorization headers, full request bodies, or provider secrets.
+- Treat identifiers and properties according to the applicable consent and retention policy; honor opt-out before calling a destination.
+- Vendor credentials are `Redacted` configuration read at the composition root.
+- Do not route log records to analytics vendors or analytics events to the log backend.
 
 ## Testing
 
-- Unit tests inject a spy `ProductAnalytics` and assert the typed event.
-- Composite tests verify all configured adapters receive the event.
-- Failure tests verify one vendor failure does not prevent other destinations or fail the business operation.
-- Outbox integration tests verify domain state and event intent commit or roll back together.
-- Contract tests verify vendor payload mapping without exposing vendor types to application code.
+- Provide a recording layer and assert the typed event:
+
+```typescript
+export class TrackedEvents extends Context.Service<TrackedEvents, Array<ProductEvent>>()("test/TrackedEvents") {}
+
+export const ProductAnalyticsTest = Layer.effect(ProductAnalytics, Effect.gen(function*() {
+  const events = yield* TrackedEvents
+  return ProductAnalytics.of({ track: (event) => Effect.sync(() => { events.push(event) }) })
+})).pipe(Layer.provideMerge(Layer.sync(TrackedEvents, () => [])))
+```
+
+- Composite tests verify every destination receives the event and that one failing destination neither fails `track` nor stops the others.
+- Outbox tests verify domain state and event intent commit or roll back together.
+- Destination tests verify vendor payload mapping from fixtures, without live vendors.
 
 ## Checklist
 
-- [ ] `ProductAnalytics` is separate from `AppLogger`
-- [ ] Event names and properties are typed or schema-validated
-- [ ] Vendor SDKs are confined to infrastructure adapters
-- [ ] Multiple destinations use a composite adapter
-- [ ] Analytics failures do not fail committed business operations
-- [ ] Important events use transactional outbox delivery
-- [ ] Consent, PII, retention, and deletion requirements are defined
-- [ ] Tests use analytics spies/fakes rather than live vendors
+- [ ] Events are a schema-defined tagged union; no free-form names or property bags
+- [ ] Application code depends on `ProductAnalytics` only; vendor SDKs live in destinations
+- [ ] `track` cannot fail and is never called inside a transaction
+- [ ] Multiple destinations go through the composite layer
+- [ ] Must-not-lose events use the outbox
+- [ ] Consent, personal data, retention, and deletion requirements are defined
+- [ ] Tests use the recording layer, not live vendors
 
 ## References
 
 - [Observability](./observability.md)
 - [Logging](./logging.md)
-- [Event-Driven Patterns](./event-patterns.md)
+- [Event Patterns](./event-patterns.md)
 - [Async Jobs + Outbox](./async-jobs-outbox.md)

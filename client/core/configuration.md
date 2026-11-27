@@ -25,11 +25,30 @@ An SSR or full-stack client may also participate in `PrivateBuildConfig` and `Se
 
 The schema validates only declared variables. Unrelated ambient variables remain available to the framework or tooling and do not enter the validated result.
 
+### Schema Mechanism
+
+Write browser configuration schemas with Effect `Schema` and decode an explicit object of statically referenced public variables:
+
+```ts
+const BrowserBuildConfigSchema = Schema.Struct({
+  apiOrigin: Schema.String.check(Schema.isMinLength(1)),
+  analyticsKey: Schema.optional(Schema.String),
+})
+
+// Each variable is referenced statically so the bundler can inline it.
+export const browserBuildConfig = Schema.decodeUnknownSync(BrowserBuildConfigSchema)({
+  apiOrigin: publicEnv.API_ORIGIN,
+  analyticsKey: publicEnv.ANALYTICS_KEY,
+})
+```
+
+Do not use Effect's `Config` module or an environment `ConfigProvider` for browser build configuration. Bundlers substitute public variables only where they are referenced by their literal names, so a provider that looks variables up dynamically reads nothing in the browser. `Config` is the server's mechanism ([Server Configuration Boundaries](../../server/core/configuration.md)). The framework specialization owns the exact public-variable syntax.
+
 ## Optional Browser Runtime Configuration
 
 `BrowserRuntimeConfig` is not an environment-variable surface. Activate it only when the browser must obtain public configuration independently of the build, such as when one static artifact is promoted across deployments.
 
-Load and validate the resource when the application or capability that depends on it begins. A failure blocks only the dependent work: a shell-wide API origin may block application startup, while checkout-only configuration blocks checkout rather than the whole application. Do not silently substitute `BrowserBuildConfig`; defaults and optional values belong in the runtime schema.
+Load the resource and decode it with an Effect `Schema` when the application or capability that depends on it begins. A failure blocks only the dependent work: a shell-wide API origin may block application startup, while checkout-only configuration blocks checkout rather than the whole application. Do not silently substitute `BrowserBuildConfig`; defaults and optional values belong in the runtime schema.
 
 The runtime resource and any human-readable example are projections of the executable runtime schema. They never contain secrets.
 

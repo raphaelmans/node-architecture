@@ -7,7 +7,7 @@
 Application code depends on a small `AppLogger` port with an OpenTelemetry-shaped record model.
 
 - `debug` is the default local browser sink and namespace selector.
-- Server-side local/operational output remains structured Pino JSON through the server `AppLogger` adapter.
+- Server-side operational output is Effect's structured logger; see [Server Logging](../../server/core/logging.md). The client `AppLogger` port is unrelated to it.
 - Sentry is an optional filtered production sink for unexpected errors and selected operational records.
 - Providers remain behind adapters; feature code never imports `debug` or Sentry directly.
 - Product analytics uses a separate `ProductAnalytics` port. See [Product Analytics](./product-analytics.md).
@@ -148,7 +148,7 @@ Rules:
 - prefer low-cardinality values that remain queryable; and
 - keep messages stable enough to scan but do not parse messages as data.
 
-Define `APP_ATTRIBUTES` once with the same serialized names across client and server. The registry may live in runtime-specific modules, but `requestId` and other cross-boundary concepts must not acquire different keys per adapter/vendor.
+Define `APP_ATTRIBUTES` once with the same serialized names across client and server. The registry may live in runtime-specific modules, but cross-boundary concepts such as the trace id must not acquire different keys per adapter/vendor.
 
 Example:
 
@@ -157,9 +157,9 @@ logger.warn(
   {
     eventName: "profile.update.failed",
     attributes: {
-      "error.type": appError.code ?? appError.kind,
+      "error.type": appError._tag,
+      [APP_ATTRIBUTES.errorKind]: appError.kind,
       "http.response.status_code": appError.status,
-      [APP_ATTRIBUTES.requestId]: appError.requestId,
     },
     error,
   },
@@ -206,60 +206,41 @@ Default rule: log at boundaries and record each failure once.
 
 | Layer | Owns |
 | --- | --- |
-| `clientApi` | HTTP method/path, duration, status, network failure, retry exhaustion, response `requestId` |
-| `featureApi` | Contract parsing, DTO mapping, and normalization failures introduced at that boundary |
+| API runner (`RunApi`) | Every failed API call that is not a declared domain error: network failure, contract violation, invalid request, server defect. One record per failed call |
+| `clientApi` (`ApiClient` layer) | Optional transport instrumentation added in `transformClient` (duration, status) when it is operationally useful |
+| `featureApi` | Nothing by default. It does not normalize or report |
 | Query adapter | Final query/mutation failure only when no lower boundary owns it; retry/cache decisions when operationally meaningful |
 | Feature workflow/business component | Workflow-level outcome not equivalent to a single transport call |
 | Framework error boundary | Unhandled render/runtime exceptions |
 | Presentation component | No routine operational logging |
 
-Do not log the same transport exception in `clientApi`, `featureApi`, QueryClient defaults, and a component. A higher layer logs only when it owns a distinct outcome or adds operationally meaningful context.
+Do not log the same failure in the API runner, QueryClient defaults, and a component. A declared domain error (`kind: "declared"`) is a product outcome, not an operational failure. A higher layer logs only when it owns a distinct outcome or adds operationally meaningful context.
+
+### API Failure Record
+
+`toApiFailureRecord` builds the one record the API runner reports for a failed call. It is the only definition; the composition root and tests call it in this form.
+
+```ts
+// src/common/logging/api-failure.ts
+export const toApiFailureRecord = (error: AppError): LogEvent => ({
+  eventName: "api.request.failed",
+  attributes: {
+    "error.type": error._tag,
+    [APP_ATTRIBUTES.errorKind]: error.kind,
+    "http.response.status_code": error.status,
+  },
+  error,
+});
+
+// composition root
+const runApi = makeRunApi(apiRuntime, (error) =>
+  logger.error(toApiFailureRecord(error), "API request failed"),
+);
+```
 
 ## Create Data Flow
 
-```text
-CreateForm.onSubmit
-  -> useMutCreate.mutateAsync
-  -> FeatureApi.create
-  -> ClientApi.post
-  -> network
-  <- response + requestId
-  <- shared response parsing + feature model
-  +-> ProductAnalytics.track(success event)
-  +-> cache update/invalidation
-  -> toast/navigation
-```
-
-Operational ownership along the flow:
-
-```ts
-// clientApi: transport outcome
-logger.debug(
-  {
-    eventName: "http.client.request.completed",
-    attributes: {
-      "http.request.method": "POST",
-      "url.path": path,
-      "http.response.status_code": response.status,
-      [APP_ATTRIBUTES.requestId]: requestId,
-      [APP_ATTRIBUTES.durationMs]: durationMs,
-    },
-  },
-  "HTTP request completed",
-);
-
-// featureApi: only a contract failure owned by this boundary
-logger.error(
-  {
-    eventName: "user.create.response.invalid",
-    attributes: { "error.type": "api.invalid_response" },
-    error,
-  },
-  "Create-user response violated contract",
-);
-```
-
-Product analytics for the successful business action is emitted separately by the mutation/workflow owner. See [Product Analytics](./product-analytics.md#create-data-flow).
+Along a create flow the only operational record is the runner's, and only when the call fails with a non-declared error. The flow itself, and the success event emitted by the mutation or workflow owner, are described in [Product Analytics](./product-analytics.md#create-data-flow).
 
 ## Correlation Context
 
@@ -268,7 +249,7 @@ Do not add logging metadata to business DTOs or thread a telemetry options objec
 Avoid:
 
 ```ts
-featureApi.create(input, { logger, traceId, spanId, requestId, pathname });
+featureApi.create(input, { logger, traceId, spanId, pathname });
 ```
 
 Instead:
@@ -276,12 +257,9 @@ Instead:
 - inject `AppLogger` only into objects that emit records;
 - establish route/runtime context once at the application boundary;
 - let tracing instrumentation provide active trace/span fields;
-- let `clientApi` capture a server-provided `requestId`; and
-- preserve `requestId` through `ApiClientError -> AppError` for support and error logs.
+- correlate with the server through W3C trace context, not a `requestId` in response bodies. Server error bodies carry no correlation field.
 
-On successful requests, `clientApi` may attach `requestId` to its boundary record/span without adding it to the returned business payload.
-
-W3C `traceparent`/`tracestate` propagation is optional until browser tracing is adopted. When enabled, propagation belongs in transport instrumentation, not feature methods.
+W3C `traceparent`/`tracestate` propagation is optional until browser tracing is adopted. When enabled, it belongs in the `ApiClient` layer's transport instrumentation, not feature methods. The server continues an incoming `traceparent`, so the client's trace id is the support/debugging handle.
 
 ## Runtime Strategy
 
@@ -296,7 +274,7 @@ W3C `traceparent`/`tracestate` propagation is optional until browser tracing is 
 
 ### Break-Glass Local Debugging
 
-If `NEXT_PUBLIC_ALLOW_BREAK_GLASS_LOGGING === "true"`, the local sink may honor:
+If the public build flag `allowBreakGlassLogging` in `BrowserBuildConfig` is `true`, the local sink may honor:
 
 ```js
 localStorage["app:log:provider"] = "debug"
@@ -357,6 +335,7 @@ src/common/logging/
   logger.ts
   factory.ts              # createAppLogger
   feature.ts
+  api-failure.ts          # toApiFailureRecord
   context.ts
   adapters/
     debug.ts
@@ -373,14 +352,9 @@ The composition root calls `createAppLogger`; feature code receives `AppLogger` 
 
 ## Testing
 
-Unit tests use a spy or no-op logger:
+Unit tests use a spy or no-op logger. To observe the runner's record, pass the report callback to `makeTestApi` ([Testing](./testing.md#feature-api-tests-apits)).
 
-```ts
-const logger = createLoggerSpy();
-const api = createProfileApi({ clientApi, toAppError, logger });
-```
-
-Assert logging only when emission is part of the public behavior being standardized—for example, a response-contract violation produces one `api.response.invalid` error record. Do not assert adapter formatting in feature tests.
+Assert logging only when emission is part of the public behavior being standardized—for example, a response-contract violation produces one `api.request.failed` record and a declared domain error produces none. Do not assert adapter formatting in feature tests.
 
 Adapter tests cover:
 
@@ -396,8 +370,9 @@ Adapter tests cover:
 - [ ] Feature code depends on `AppLogger`, never `debug`, console, or Sentry
 - [ ] Attributes use telemetry-compatible primitive values
 - [ ] Event names are stable and contain no dynamic values
-- [ ] `clientApi` owns transport logging and response `requestId`
-- [ ] `featureApi` logs only failures owned by its parsing/mapping boundary
+- [ ] The API runner reports each non-declared API failure once
+- [ ] Declared domain errors are not reported as operational failures
+- [ ] No `requestId` is expected in response bodies; correlation uses trace context
 - [ ] Each failure has one primary reporting owner
 - [ ] Context enrichment is automatic; telemetry is absent from business DTOs
 - [ ] Redaction occurs before all local and remote sinks
